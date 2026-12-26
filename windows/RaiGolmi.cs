@@ -559,6 +559,10 @@ class Window : Form
     bool windowsEnding;
     // setup.ps1 -Unattended, started for the keeper, while it runs with this launcher open.
     volatile bool upgrading;
+    // The shutdown in progress was asked for while a setup ran, which closes the window to
+    // upgrade: how it ends is setup's doing and never the user's decision, whether or not this
+    // launcher started that setup and whether or not it has ended since.
+    bool closedBySetup;
     Process setup;
     // A request from the keeper's inbox waits for the window's thread.
     volatile bool requestQueued;
@@ -1684,7 +1688,7 @@ class Window : Form
                 RestartForKeeper(asked);
                 break;
             case "upgrade":
-                if (upgrading)
+                if (upgrading || Keeper.SetupRuns())
                 {
                     Keeper.Take(request);
                     keeper.Record("upgrade", "nothing to do: setup is already upgrading the machine");
@@ -1819,6 +1823,14 @@ class Window : Form
         keeper.Record("upgrade", (code == 0 ? "setup finished with the machine still running" :
                                   "setup failed with code " + code) + "; its output is in " + Keeper.SetupLog);
         TellKeeper();
+        // Setup waits five minutes for the guest to power off (common.ps1 Close-RaiGolmi) and
+        // then stops, leaving nobody to end a shutdown that hangs. OnQemuExited starts it again.
+        if (closedBySetup && !poweredOff)
+        {
+            Note("powered off without asking: setup ended before the guest had shut down");
+            poweredOff = true;
+            qemu.Kill();
+        }
     }
 
     // A failure the user has to know about: in the log, and in front of them.
@@ -1930,6 +1942,7 @@ class Window : Form
         e.Cancel = true;
         if (!shutdownSent)
         {
+            closedBySetup = upgrading || Keeper.SetupRuns();
             try
             {
                 AskGuestToShutDown();
@@ -1938,7 +1951,7 @@ class Window : Form
             {
                 Note("the shutdown request failed: " + ex.Message);
                 // Setup closes this window to upgrade and waits for it, with nobody to answer.
-                if (upgrading)
+                if (closedBySetup)
                 {
                     Note("powered off without asking: setup is upgrading the machine");
                     poweredOff = true;
@@ -2042,6 +2055,16 @@ class Window : Form
                 GiveUp(why);
             return;
         }
+        // Setup opens the machine again after closing it. One that has ended will not, so with
+        // the keeper on, when nobody may be there to do it, this launcher does.
+        if (closedBySetup && machine.Keeper != null && !windowsEnding && !Keeper.SetupRuns())
+        {
+            why = "setup closed the window to upgrade and ended without opening it again";
+            Note("stopped: " + why);
+            if (!RestartAfter(why))
+                GiveUp(why);
+            return;
+        }
         ReportExit();
     }
 
@@ -2073,6 +2096,7 @@ class Window : Form
     async void ReportExit(bool alerted = false)
     {
         bool onPurpose = recovering == null && (shutdownSent || poweredOff || qemu.ExitCode == 0);
+        bool forSetup = upgrading || closedBySetup;
         string log;
         lock (stderr) log = stderr.ToString();
         bool memoryRefused = log.Contains(MemoryMapRefused) && machine.Settings.Memory != Settings.DefaultMemory;
@@ -2082,15 +2106,15 @@ class Window : Form
         // again once the user is back.
         if (keeper != null && !windowsEnding)
         {
-            string ended = upgrading ? Upgrading : qemu.ExitCode == 0 ? null :
+            string ended = forSetup ? Upgrading : qemu.ExitCode == 0 ? null :
                            (said != null ? said + " " : "") + "QEMU exited with code " + qemu.ExitCode +
                            "; its output is in " + machine.Log + ".";
-            keeper.Final(upgrading ? "upgrading" : onPurpose ? "closed" : "gave_up", ended);
-            if (!upgrading && !onPurpose && !alerted && !Keeper.Present())
+            keeper.Final(forSetup ? "upgrading" : onPurpose ? "closed" : "gave_up", ended);
+            if (!forSetup && !onPurpose && !alerted && !Keeper.Present())
                 await Alert("RaiGolmi needs you", RestartThePc + " RaiGolmi stopped and could not start " +
                             "itself again. For the owner: " + ended);
         }
-        if (qemu.ExitCode != 0 && (keeper == null || (onPurpose && !upgrading)))
+        if (qemu.ExitCode != 0 && (keeper == null || (onPurpose && !forSetup)))
         {
             string tail = log.Length > 3000 ? log.Substring(log.Length - 3000) : log;
             string exit = "QEMU exited with code " + qemu.ExitCode + ". Its output is in " +
@@ -2118,7 +2142,7 @@ class Window : Form
     // fails; otherwise the machine is recovered.
     void Stopped(string why)
     {
-        if (shutdownSent && upgrading)
+        if (shutdownSent && closedBySetup)
         {
             if (poweredOff || exited)
                 return;
@@ -2559,7 +2583,7 @@ sealed class Keeper
         }
     }
 
-    sealed class Written { public string State; public int Pid; public string[] LastRequest; }
+    sealed class Written { public string State; public int Pid; public DateTime At; public string[] LastRequest; }
 
     // launcher.json is this program's own; one it cannot read is a defect.
     static Written Read()
@@ -2574,6 +2598,10 @@ sealed class Keeper
                 JsonElement root = doc.RootElement;
                 w.State = root.GetProperty("state").GetString();
                 w.Pid = root.GetProperty("pid").GetInt32();
+                w.At = DateTime.ParseExact(root.GetProperty("at").GetString(), "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                                           System.Globalization.CultureInfo.InvariantCulture,
+                                           System.Globalization.DateTimeStyles.AdjustToUniversal |
+                                           System.Globalization.DateTimeStyles.AssumeUniversal);
                 JsonElement request = root.GetProperty("last_request");
                 if (request.ValueKind == JsonValueKind.Object)
                     w.LastRequest = new[] { request.GetProperty("request").GetString(),
@@ -2677,11 +2705,16 @@ sealed class Keeper
     // Why the door starts a launcher, or null when it leaves things as they are. Asked holding
     // the launcher's mutex, so no launcher runs: a start or an upgrade request, or a launcher.json
     // that says the machine should be running while the launcher that wrote it is gone (it
-    // crashed, or Windows restarted under it). A start is taken here; an upgrade is left for the
-    // launcher the door starts.
+    // crashed, Windows restarted under it, or the setup that closed it to upgrade ended without
+    // opening it again). A start is taken here; an upgrade is left for the launcher the door
+    // starts. While that setup runs, every request waits: a QEMU started now would hold the
+    // files setup is replacing.
     public static string DoorReason(out bool tookStart)
     {
         tookStart = false;
+        Written w = Read();
+        if (w.State == "upgrading" && SetupRuns() && DateTime.UtcNow - w.At < UpgradeMost)
+            return null;
         string reason = null;
         foreach (Request r in Requests())
         {
@@ -2698,10 +2731,36 @@ sealed class Keeper
         }
         if (reason != null)
             return reason;
-        Written w = Read();
-        if ((w.State == "running" || w.State == "restarting" || w.State == "starting") && !Alive(w.Pid))
+        if ((w.State == "running" || w.State == "restarting" || w.State == "starting" ||
+             w.State == "upgrading") && !Alive(w.Pid))
             return "launcher.json says " + w.State + ", and the launcher that wrote it (" + w.Pid + ") is gone";
         return null;
+    }
+
+    // With the window closed setup only installs packages and moves files, which takes minutes;
+    // one still at it after this long is hung, and the machine is started over it.
+    static readonly TimeSpan UpgradeMost = TimeSpan.FromHours(1);
+
+    // Whether a setup runs: setup.ps1 owns this mutex until its process ends, however it ends.
+    public static bool SetupRuns()
+    {
+        Mutex setup;
+        if (!Mutex.TryOpenExisting(@"Local\RaiGolmi-setup", out setup))
+            return false;
+        using (setup)
+        {
+            try
+            {
+                if (!setup.WaitOne(TimeSpan.Zero))
+                    return true;
+            }
+            catch (AbandonedMutexException)
+            {
+                // Its owner died holding it, and this thread owns it now.
+            }
+            setup.ReleaseMutex();
+            return false;
+        }
     }
 
     static bool Alive(int pid)

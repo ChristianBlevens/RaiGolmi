@@ -139,6 +139,16 @@ def test_stale_launcher_is_asked_to_start_then_a_session(world: World) -> None:
     assert len(world.sessions) == 1
 
 
+def test_a_launcher_closed_for_an_upgrade_is_gone_only_once_setup_is_overdue(world: World) -> None:
+    world.launcher("upgrading", written=T0)
+    world.check()
+    for _ in range(k.TRANSITION_SECONDS // k.CHECK_SECONDS):
+        assert world.check(after=k.CHECK_SECONDS)["state"] == "waiting"
+    assert world.inbox() == [] and world.sessions == []
+    world.check(after=k.CHECK_SECONDS)
+    assert [r["request"] for r in world.inbox()] == ["start"]
+
+
 def test_gave_up_starts_a_session_at_once(world: World) -> None:
     world.launcher("gave_up")
     report = world.check()

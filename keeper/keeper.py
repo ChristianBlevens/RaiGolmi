@@ -21,7 +21,8 @@ system prompt) with the evidence it gathered. The rules:
 - launcher.json unchanged for `LAUNCHER_STALE_SECONDS` of the keeper's own clock, its state not
   `closed`, is the launcher gone: one `start` request goes into keeper/inbox/ (the launcher's
   scheduled door takes it), and the failure is acted on only if the launcher is still gone
-  `START_GRACE_SECONDS` later;
+  `START_GRACE_SECONDS` later. One `upgrading` is closed while setup works, and its door starts
+  it if setup ends without opening it, so it is gone only after `TRANSITION_SECONDS`;
 - while a launcher that gave up or is gone gets no session (its incident's sessions are spent,
   or Claude Code cannot run), a `start` request is written again every
   `START_RETRY_SECONDS`: the door ignores `gave_up`, so nothing else would start it;
@@ -789,7 +790,9 @@ class Keeper:
         if self.launcher_at is None or self.launcher_at[0] != launcher["at"]:
             self.launcher_at = (launcher["at"], mono)
         unchanged = mono - self.launcher_at[1]
-        if unchanged > LAUNCHER_STALE_SECONDS:
+        # A launcher setup closed to upgrade writes nothing until setup opens the next one.
+        stale_after = TRANSITION_SECONDS if state == "upgrading" else LAUNCHER_STALE_SECONDS
+        if unchanged > stale_after:
             return Seen("gone", f"the launcher has not written launcher.json for {round(unchanged)} s "
                                 f"(last as {state}, at {launcher['at']})",
                         {**evidence, "inbox": pending_requests(self.paths)}, launcher_down=True)

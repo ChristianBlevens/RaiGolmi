@@ -16,6 +16,14 @@ trap {
           "this stopped.")
 }
 
+# Held until this process ends, however it ends: the launcher and its keeper door read from it
+# whether the setup that closed the window is still there to open it again (RaiGolmi.cs
+# Keeper.SetupRuns). They hold it for an instant to ask, which the wait outlasts.
+$running = [System.Threading.Mutex]::new($false, 'Local\RaiGolmi-setup')
+try { $alone = $running.WaitOne(5000) }
+catch [System.Threading.AbandonedMutexException] { $alone = $true }
+if (-not $alone) { Fail 'Another setup of RaiGolmi is already running. Let it finish, then run setup.bat again.' }
+
 # Published by .github/workflows/publish.yml. `latest` (main) or a branch's tag, and `<commit>`,
 # carry the launcher and a fresh disk; `host-<commit>` is the host image a machine already
 # installed upgrades to. Which one this machine follows is `$channelRecord`.

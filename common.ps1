@@ -181,7 +181,8 @@ function Apply-Upgrade([string]$image, [string]$archive) {
 
 # Closed as a person closes it, so the launcher stops taking frames before the guest shuts
 # down (Display.StopListening) and the shutdown cannot abort QEMU. A launcher that setup
-# -Unattended was started by records itself as upgrading, which its keeper door leaves closed.
+# closes records itself as upgrading: its keeper door leaves it closed while setup runs, and
+# starts it once setup has ended without opening it (RaiGolmi.cs Keeper.DoorReason).
 function Close-RaiGolmi([string]$why) {
     foreach ($p in Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
         if (-not $p.CloseMainWindow()) { Fail "RaiGolmi has no window to close; close it, then open it again $why." }
