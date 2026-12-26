@@ -448,6 +448,26 @@ function Record-Release([string]$revision) {
 # build.bat building or upgrading, build-launcher.bat): the disk recorded for the launcher, the
 # shortcut beside these scripts, and the window open on the machine. One function, so no entry
 # can end differently from the rest.
+# A folder that is a git checkout brought forward to the release's commit, so its keeper and
+# setup scripts are the release's; the launcher writes them over any other folder's
+# (RaiGolmi.cs Keeper.Deliver). Only ever a fast-forward: one ahead of the release is left as it
+# is, and one with changes of its own is refused by git, which is said and stops nothing. A
+# release's package is named as the GitHub repository it is built from.
+function Update-Checkout([string]$package, [string]$revision) {
+    if (-not (Test-Path (Join-Path $repo '.git'))) { return }
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host "git is not installed for Windows, so this folder's scripts stay as they are: update them with 'git pull'." -ForegroundColor Yellow
+        return
+    }
+    $env:GIT_TERMINAL_PROMPT = '0'
+    & git.exe -C $repo fetch --quiet "https://github.com/$package" $revision
+    if ($LASTEXITCODE -eq 0) { & git.exe -C $repo merge --ff-only $revision }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "This folder's scripts could not be brought to release $revision (git's words are above), so they stay as they are." -ForegroundColor Yellow
+    }
+}
+
 function Open-RaiGolmi([string]$said) {
     Record-Disk
     New-Shortcut

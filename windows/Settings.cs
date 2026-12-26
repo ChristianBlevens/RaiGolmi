@@ -5,7 +5,8 @@
 // title-bar menu or by editing the file (the keeper's sessions may, keeper\KEEPER.md).
 //
 //   start-at-login = on | off     the launcher in HKCU\...\Run, so Windows starts it at sign-in
-//   keep-awake     = on | off     Windows does not sleep while the launcher runs
+//   keep-awake     = on | off     Windows does not sleep while the launcher runs; with the
+//                                 keeper on it never does, whatever this says
 //   memory         = 8 | 12 | 16 | 24     the machine's RAM in GB, at its next start
 //   disk           = 128 | 200 | 256 | 512 | 1024   the machine's disk in GB, grown to it at its
 //                                 next start and never shrunk; empty is the size it was built
@@ -351,9 +352,11 @@ sealed class Settings
     // thread, which lives as long as the launcher. The display may still sleep.
     public void ApplyKeepAwake()
     {
-        uint state = ES_CONTINUOUS | (KeepAwake ? ES_SYSTEM_REQUIRED : 0);
+        // A machine with a keeper runs with nobody there, and a PC asleep runs neither.
+        bool awake = KeepAwake || Keeper;
+        uint state = ES_CONTINUOUS | (awake ? ES_SYSTEM_REQUIRED : 0);
         if (SetThreadExecutionState(state) == 0)
-            throw new LauncherError("Windows refused to " + (KeepAwake ? "stay awake" : "be allowed to sleep") +
+            throw new LauncherError("Windows refused to " + (awake ? "stay awake" : "be allowed to sleep") +
                                     " for RaiGolmi (SetThreadExecutionState).");
     }
 

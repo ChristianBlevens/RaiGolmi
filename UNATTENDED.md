@@ -33,7 +33,7 @@ the only thing anyone should need to do is turn the PC back on if it goes off.
    first start).
 8. In the window's top-left **Settings**:
    - *Start RaiGolmi when I sign in to Windows*: on
-   - *Keep Windows awake while RaiGolmi runs*: on
+   - *Keep Windows awake while RaiGolmi runs*: on (the keeper being on does this too)
    - *Memory*: what the run needs (8 GB unless it needs more; sizes this PC cannot spare are greyed out)
    - *Venus (Vulkan)*: on if the run needs the GPU
    - *Phone alerts*: your ntfy topic, then *Send a test alert* and check the phone

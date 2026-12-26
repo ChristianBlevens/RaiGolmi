@@ -2,3 +2,5 @@
 * text=auto
 *.sh text eol=lf
 *.bat text eol=crlf
+# The launcher compares these byte for byte with the ones it carries (RaiGolmi.cs Keeper.Outdated).
+keeper/* text eol=lf

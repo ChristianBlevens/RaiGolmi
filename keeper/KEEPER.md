@@ -43,7 +43,8 @@ steps, and its notes say where the next session picks it up.
   repository, so on most machines they are absent: then `CONTRIBUTING.md` maps the code, and
   each module's docstring says how it works.
 - The launcher's state: `keeper/outbox/launcher.json`, `windows/qemu.log` (its first line names
-  every port), `windows/*.previous.log`, `windows/*.restarted-*.log`, `windows/screen.ppm`; its
+  every port), `windows/*.previous.log`, every earlier run's
+  `windows/*.run-<when>.log` (as `keeper/outbox/setup.run-<when>.log`), `windows/screen.ppm`; its
   settings, `disk.txt`, `release.txt`, keys and UEFI variables in `/launcher` (the project's
   `state/`, read-write).
 - What the machine's tabs send the owner: `transfer/` (each tab's `/transfer/out`).
@@ -84,6 +85,10 @@ the machines' branches.
   `latest`. The first time, write `/launcher/channel.txt` as `<repo owner, lowercased>/raigolmi:machine-<login>`
   so this machine's upgrades install your branch (`setup.ps1`); the owner of a fork makes its
   package public once.
+- **One session, one release, one upgrade.** An upgrade restarts the machine and cuts off what
+  its tabs are doing, so gather a session's fixes into one, check them before it, and never
+  upgrade for a change that can wait for the next. After it, see the launcher `running`, the
+  daemon active and the run's tabs back before you say `fixed`.
 - **The owner grants the keeper what SESSION-START reserves for them**: those releases, and the
   raigolmi-packages builds (their fixes go on a `machine/<login>` branch there too).
 

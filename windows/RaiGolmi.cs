@@ -661,6 +661,7 @@ class Window : Form
         if (machine.Keeper != null)
         {
             ApplySetting(machine.Settings.ApplyKeeperDoor);
+            Note("keeper: the launcher before this one left " + (machine.Keeper.Left ?? "no launcher.json"));
             TellKeeper();
             Keeper.Compose("up -d", Note);
         }
@@ -674,17 +675,18 @@ class Window : Form
         bridge.Start();
     }
 
-    // The last run's log is kept beside this one's, for the run that ended badly. One that ended
-    // in a restart is also kept under when it was last written, so the restarts that follow
-    // cannot overwrite what took the machine down.
+    // The last run's log is kept beside this one's, and every run's under when it was last
+    // written, so no number of starts overwrites what took the machine down. The one already
+    // beside it is kept so too: a copy carries its write time, so one kept before is the same file.
     void KeepPrevious(string log)
     {
-        if (!File.Exists(log))
-            return;
-        File.Copy(log, Path.ChangeExtension(log, ".previous.log"), true);
-        if (recoveries > 0)
-            File.Copy(log, Path.ChangeExtension(log, ".restarted-" +
-                File.GetLastWriteTime(log).ToString("yyyyMMdd-HHmmss") + ".log"), true);
+        string previous = Path.ChangeExtension(log, ".previous.log");
+        foreach (string run in new[] { previous, log })
+            if (File.Exists(run))
+                File.Copy(run, Path.ChangeExtension(log, ".run-" +
+                    File.GetLastWriteTime(run).ToString("yyyyMMdd-HHmmss") + ".log"), true);
+        if (File.Exists(log))
+            File.Copy(log, previous, true);
     }
 
     // --- the transfer bridge's Windows side ----------------------------------------------
@@ -1002,6 +1004,7 @@ class Window : Form
             if (retired != null)
                 retired.Retire();
             ApplySetting(s.ApplyKeeperDoor);
+            ApplySetting(s.ApplyKeepAwake);
             Keeper.Compose("down", Note);
             return;
         }
@@ -1035,6 +1038,7 @@ class Window : Form
         }
         machine.Settings.Keeper = true;
         ApplySetting(machine.Settings.ApplyKeeperDoor);
+        ApplySetting(machine.Settings.ApplyKeepAwake);
         TellKeeper();
         Keeper.Compose("up -d --build", Note);
     }
@@ -1541,8 +1545,7 @@ class Window : Form
     {
         if (machine.Keeper == null || exited || keeperAlerting)
             return;
-        if (!Keeper.Checkout())
-            DeliverKeeper();
+        DeliverKeeper();
         string absence = Keeper.Absence();
         try
         {
@@ -1589,8 +1592,9 @@ class Window : Form
         string outdated;
         try
         {
-            foreach (string name in Keeper.Deliver())
-                Note("keeper: " + name + " written from this launcher's release");
+            if (!Keeper.Checkout())
+                foreach (string name in Keeper.Deliver())
+                    Note("keeper: " + name + " written from this launcher's release");
             outdated = Keeper.Outdated();
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is JsonException ||
@@ -2340,12 +2344,18 @@ sealed class Keeper
     // Where a write that failed is said: the launcher log.
     public Action<string> Note = Launcher.Log;
 
+    // launcher.json as the launcher before this one left it, on one line, or null: how that one
+    // ended, which this one's first write replaces.
+    public readonly string Left;
+
     public Keeper(int recoveries)
     {
         this.recoveries = recoveries;
         Directory.CreateDirectory(Inbox);
         Directory.CreateDirectory(Outbox);
         last = Read().LastRequest;
+        if (File.Exists(StateFile))
+            Left = string.Join(" ", File.ReadAllLines(StateFile).Select(line => line.Trim()));
     }
 
     public void Set(string state, string why)
@@ -2488,7 +2498,8 @@ sealed class Keeper
     // and the container is recreated, between sessions, while its loop runs another keeper.py:
     // the loop keeps the code it loaded, and `compose up -d` leaves a running container as it is.
     // A running setup has read its scripts whole, so writing them under it changes nothing it
-    // does. A checkout is the developer's, whose files are the ones they mean to run.
+    // does. A git checkout's files are git's: setup brings it forward to the release's commit
+    // (common.ps1 Update-Checkout), and its container is recreated the same way.
     const string CarriedPrefix = "keeper/";
     const string ProjectPrefix = "project/";
 
@@ -2881,6 +2892,10 @@ sealed class Keeper
         string script = Path.Combine(Launcher.Project, "setup.ps1");
         if (!File.Exists(script))
             throw new LauncherError(script + " does not exist.");
+        // The setup before this one may be what a repair needs to read.
+        if (File.Exists(SetupLog))
+            File.Copy(SetupLog, Path.ChangeExtension(SetupLog, ".run-" +
+                File.GetLastWriteTime(SetupLog).ToString("yyyyMMdd-HHmmss") + ".log"), true);
         string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         // /s: cmd drops the first and the last quote and runs what is between them as it is.
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
