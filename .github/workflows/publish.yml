@@ -126,6 +126,8 @@ jobs:
       # without unpacking it; what the guest writes is stored uncompressed.
       - name: Compress the disk
         run: |
+          # The runner image's package lists name versions the archive has since replaced.
+          sudo apt-get update -q
           sudo apt-get install -y -q qemu-utils
           mkdir -p release
           # The builder names its file by type; the one qcow2 it wrote is the disk.
