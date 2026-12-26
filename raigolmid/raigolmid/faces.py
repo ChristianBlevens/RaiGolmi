@@ -35,13 +35,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import hostimages, keyboard, labels, localtime, naming, settings
+from . import compose, hostimages, keyboard, labels, localtime, naming, settings
 from .closures import Closures
-from .definitions import Face, FaceDesktop
+from .definitions import Face, FaceDesktop, Toolbelt
 from .events import EventLog
 from .paths import APPS_READY, Paths
 from .runtime.base import ContainerRuntime, ContainerSpec, Mount, RuntimeError_
-from .toolbelts import nixery_reference
+from .toolbelts import ToolbeltResolver, nixery_reference, pull_from_nixery
 from ui import hostipc
 from ui.hostipc import HostIpcError
 
@@ -275,6 +275,10 @@ def _require_on_an_output(compositor: HostCompositor, x: int, y: int) -> None:
         raise FaceError(f"({x}, {y}) is on no output of the face: it is {held or 'no output'}")
 
 
+def _compositor_socket(state: FaceRuntimeState) -> str:
+    return str(state.runtime_dir / f"sway-ipc.{os.getuid()}.1.sock")
+
+
 def listening_unix_sockets(pid: int | None = None) -> set[str]:
     """Pathname sockets something is **listening** on, in the network namespace of `pid`.
 
@@ -324,6 +328,10 @@ class Faces:
         self.epoch = epoch
         # The machine's one, shared with the views' (`Session`): its copies are serialised.
         self.closures = closures or Closures(runtime, paths, events, epoch)
+        # A face's apps are a package list like a toolbelt's, and one Nixery refuses is built
+        # from a flake as a toolbelt's is; kept apart from the toolbelts', whose ids a face
+        # shares.
+        self.apps_resolver = ToolbeltResolver(flakes=paths.state / "face-flakes")
 
     # --- packaging ---------------------------------------------------------------------
     def image_for(self, face: Face, desktop: FaceDesktop) -> str:
@@ -377,19 +385,27 @@ class Faces:
         return state
 
     @staticmethod
-    def apps_reference(face: Face) -> str:
-        """The image carrying the face's apps: its editor, its `apps`, and what `rai`
-        needs."""
+    def apps(face: Face) -> Toolbelt:
+        """The face's apps as a package list: its editor, its `apps`, and what `rai` needs."""
         packages = [*REQUIRED_FACE_PACKAGES]
         if face.editor is not None:
             packages.append(face.editor.package)
         if face.desktop is not None:
             packages.extend(face.desktop.apps)
-        return nixery_reference(tuple(dict.fromkeys(packages)))
+        return Toolbelt(id=f"face-{face.id}", name=face.name, directory=face.directory,
+                        supports=(), capabilities=(), packages=tuple(dict.fromkeys(packages)))
+
+    def apps_reference(self, face: Face) -> str:
+        """The image carrying the face's apps: Nixery's, or the flake build made for a list
+        Nixery refused."""
+        return self.apps_resolver.unlocked(self.apps(face)).image
 
     def apps_closure(self, face: Face) -> tuple[str, Path]:
         """The face's apps as one Nix closure. Returns the image id and the host directory it
         was copied to."""
+        apps = self.apps(face)
+        self.apps_resolver.fetch(self.runtime, self.events, apps,
+                                 self.apps_resolver.unlocked(apps), self.epoch)
         return self.closures.of_image(self.apps_reference(face))
 
     # --- lifecycle ---------------------------------------------------------------------
@@ -621,6 +637,7 @@ class Faces:
                 # `rai ai --show` asks this socket rather than the face's own sway.
                 "RAIGOLMID_FACE": "1",
                 **localtime.environment(),
+                **(compose.RENDER_ENVIRONMENT if DRI.is_dir() else {}),
             },
             mounts=(*mounts, *localtime.mounts()),
             # The user's face is on the machine's network as `face`, where every sandbox is by
@@ -747,10 +764,16 @@ class Faces:
         raise FaceError(f"{browser} opened no window on the face and took the page into none "
                         f"within {START_TIMEOUT:g}s. Its output:\n{output.strip() or '<none>'}") from quiet
 
+    def up(self) -> bool:
+        """Whether the user's face is running with its compositor listening, so what is open
+        on it can be read and closed."""
+        state = self.current()
+        return state is not None and _compositor_socket(state) in listening_unix_sockets(state.pid)
+
     def _nested_compositor(self, state: FaceRuntimeState) -> HostCompositor:
         """The face's own sway. It is pid 1 in the face, so its socket's name is one every
         dead face left too; the one this face is listening on is the live one."""
-        socket = str(state.runtime_dir / f"sway-ipc.{os.getuid()}.1.sock")
+        socket = _compositor_socket(state)
         if socket not in listening_unix_sockets(state.pid):
             raise FaceError(f"the face's compositor is not listening on {socket}")
         return HostCompositor(socket)
@@ -799,7 +822,7 @@ class Faces:
         runtime_dir = str(state.runtime_dir)
         result = self.runtime.run_to_completion(ContainerSpec(
             name=helper,
-            image=nixery_reference(("wtype",)),
+            image=self._helper_image("wtype"),
             command=args,
             labels={labels.MANAGED: "true", labels.ROLE: str(labels.Role.FACE_INPUT),
                     labels.EPOCH: str(self.epoch)},
@@ -815,6 +838,14 @@ class Faces:
         if result.exit_code != 0:
             raise FaceError(f"wtype exited {result.exit_code}: {result.output.strip()}")
 
+    def _helper_image(self, package: str) -> str:
+        """The Nixery image a helper runs from, pulled as `pull_from_nixery` pulls one: Docker
+        cannot pull it by its tag itself."""
+        reference = nixery_reference((package,))
+        if self.runtime.image(reference) is None:
+            pull_from_nixery(self.runtime, reference)
+        return reference
+
     def screenshot(self, into: Path, trial: bool = False) -> Path:
         """The face's own display as a PNG in `into`, for an agent to read. The
         nested display, so it is the face alone, never the AI terminal slid over it. `grim`
@@ -829,7 +860,7 @@ class Faces:
         runtime_dir = str(state.runtime_dir)
         result = self.runtime.run_to_completion(ContainerSpec(
             name=helper,
-            image=nixery_reference(("grim",)),
+            image=self._helper_image("grim"),
             command=("grim", f"/out/{name}"),
             labels={labels.MANAGED: "true", labels.ROLE: str(labels.Role.SCREENSHOT),
                     labels.EPOCH: str(self.epoch)},

@@ -115,6 +115,9 @@ function Apply-Upgrade([string]$image, [string]$archive) {
     $config = Join-Path $state 'ssh_config'
     $ssh    = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
     $scp    = Join-Path $env:SystemRoot 'System32\OpenSSH\scp.exe'
+    # -n: none of these commands reads input. Unattended, setup's input is the launcher's, which
+    # never ends, and an ssh.exe holding it can leave its session open after the command ends,
+    # setup waiting on it for good with the image staged and the machine not restarted.
     if (-not (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) {
         Write-Host 'Opening RaiGolmi, which boots the disk being upgraded...'
         Start-Process $exe -WorkingDirectory (Split-Path $exe)
@@ -127,7 +130,7 @@ function Apply-Upgrade([string]$image, [string]$archive) {
             $log = Join-Path (Split-Path $exe) 'qemu.log'
             Fail "RaiGolmi closed before the machine answered; why is at the end of $log."
         }
-        $answer = & $ssh -F $config raigolmi true 2>&1
+        $answer = & $ssh -n -F $config raigolmi true 2>&1
     } while ($LASTEXITCODE -ne 0 -and (Get-Date) -lt $deadline)
     if ($LASTEXITCODE -ne 0) {
         Fail "The machine did not answer over ssh within 10 minutes ($answer). Run this again."
@@ -147,11 +150,11 @@ function Apply-Upgrade([string]$image, [string]$archive) {
         $switch = "sudo bootc switch $image"
         $staged = $image
     }
-    & $ssh -F $config raigolmi "$switch && rm -f ~/.config/systemd/user/raigolmid.service.d/patched.conf"
+    & $ssh -n -F $config raigolmi "$switch && rm -f ~/.config/systemd/user/raigolmid.service.d/patched.conf"
     if ($LASTEXITCODE -ne 0) { Fail "The machine refused the new image; bootc's output is above. Nothing on it changed." }
     # bootc stages nothing when the image is the one the machine already boots ("No update
     # available"): there is nothing to write into the boot entries and nothing to restart.
-    & $ssh -F $config raigolmi 'test -e /run/ostree/staged-deployment'
+    & $ssh -n -F $config raigolmi 'test -e /run/ostree/staged-deployment'
     if ($LASTEXITCODE -gt 1) { Fail "Asking the machine whether bootc staged the image failed (ssh exited $LASTEXITCODE). Run this again." }
     if ($LASTEXITCODE -eq 1) {
         if ($archive) { Remove-Item $archive -ErrorAction Stop }
@@ -162,25 +165,53 @@ function Apply-Upgrade([string]$image, [string]$archive) {
     # that dies on the way down loses it. Stopping the finalize unit runs that step now, the
     # way ostree's own tests do; the new image is then the next boot's whatever the shutdown.
     Write-Host 'Writing it into the boot entries...'
-    & $ssh -F $config raigolmi ('sudo systemctl stop ostree-finalize-staged.service && ' +
+    & $ssh -n -F $config raigolmi ('sudo systemctl stop ostree-finalize-staged.service && ' +
                                 '! systemctl is-failed --quiet ostree-finalize-staged.service && ' +
                                 'test ! -e /run/ostree/staged-deployment && ' +
                                 "sudo bootc status | grep -A6 '^  rollback:' | grep -qF $staged")
     if ($LASTEXITCODE -ne 0) {
-        & $ssh -F $config raigolmi 'sudo bootc status; journalctl -b -u ostree-finalize-staged --no-pager | tail -20'
+        & $ssh -n -F $config raigolmi 'sudo bootc status; journalctl -b -u ostree-finalize-staged --no-pager | tail -20'
         Fail ("The new image was staged but not written into the boot entries; bootc's status " +
               "and the finalize log are above. The machine still boots the image it had.")
     }
     if ($archive) { Remove-Item $archive -ErrorAction Stop }
     Write-Host 'Restarting the machine on the new image...'
-    # Closed as a person closes it, so the launcher stops taking frames before the guest
-    # shuts down (Display.StopListening) and the shutdown cannot abort QEMU.
+    Close-RaiGolmi 'to start on the new image'
+}
+
+# Closed as a person closes it, so the launcher stops taking frames before the guest shuts
+# down (Display.StopListening) and the shutdown cannot abort QEMU. A launcher that setup
+# -Unattended was started by records itself as upgrading, which its keeper door leaves closed.
+function Close-RaiGolmi([string]$why) {
     foreach ($p in Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
-        if (-not $p.CloseMainWindow()) { Fail 'RaiGolmi has no window to close; close it, then open it again to start on the new image.' }
+        if (-not $p.CloseMainWindow()) { Fail "RaiGolmi has no window to close; close it, then open it again $why." }
     }
     Wait-Process -Name RaiGolmi -Timeout 300 -ErrorAction SilentlyContinue
     if (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
-        Fail 'The machine was upgraded but did not power off within 5 minutes. Close RaiGolmi and open it again to start on the new image.'
+        Fail "The machine did not power off within 5 minutes. Close RaiGolmi and open it again $why."
+    }
+}
+
+# What setup -Unattended installs with nobody asked: the prerequisites marked Closed, which need
+# no person, only QEMU not running. Installed with the window closed; when one does not
+# install, the machine is opened again before setup stops, so it is not left down.
+function Install-Closed([hashtable[]]$closed) {
+    if ($closed.Count -eq 0) { return }
+    Close-RaiGolmi 'to start with what it has'
+    $installed = $false
+    try {
+        foreach ($m in $closed) {
+            Write-Host "Installing $($m.What)..."
+            & $m.Do
+        }
+        $still = @(Run-Prerequisites | Where-Object { $_.Closed })
+        if ($still.Count -ne 0) {
+            $list = ($still | ForEach-Object { " - $($_.What)`n     $($_.How)" }) -join "`n"
+            Fail "These are still missing after installing (what went wrong is above):`n$list"
+        }
+        $installed = $true
+    } finally {
+        if (-not $installed) { Open-RaiGolmi 'Setup stopped before it finished installing.' }
     }
 }
 
@@ -188,21 +219,21 @@ function Apply-Upgrade([string]$image, [string]$archive) {
 
 # Published by ChristianBlevens/raigolmi-packages' workflow, one release per version.
 $packages = 'https://github.com/ChristianBlevens/raigolmi-packages/releases'
-$qemuVersion = '11.1.1-3.2'
+$qemuVersion = '11.1.1-3.4'
 $virglVersion = '1.3.0-1.1'
 # Venus's virglrenderer (the winq-emu fork) beside a copy of that QEMU's exe, in
 # ucrt64\raigolmi-venus: the launcher starts that copy when the Venus setting is on.
-$venusVersion = '1.3.0.e80354b8-8'
+$venusVersion = '1.3.0.e80354b8-10'
 # Each file's SHA-256, from the release's own assets (GitHub lists each asset's digest), so a
 # file replaced on the release, or changed on the way, is refused before pacman installs it
 # unsigned. A new version changes these with the pins above.
 $patchedSha256 = @{
-    'mingw-w64-ucrt-x86_64-qemu-11.1.1-3.2-any.pkg.tar.zst'               = '8071353e5d0d439d70eb15e6226bb5c43a3de7516ce5033eb345f2340f1f3dae'
-    'mingw-w64-ucrt-x86_64-qemu-common-11.1.1-3.2-any.pkg.tar.zst'        = 'a1da9ce18c8d2c476af704730ce306a4e132c0c7a4e1f667c608bdccc874899c'
-    'mingw-w64-ucrt-x86_64-qemu-guest-agent-11.1.1-3.2-any.pkg.tar.zst'   = '1242d5397b01d0a1f8a17f3f978dc94e8dece10a4cfdbeb51f3562baf053d963'
-    'mingw-w64-ucrt-x86_64-qemu-image-util-11.1.1-3.2-any.pkg.tar.zst'    = '43698c887826d3e4e65402852b8ab5f0cb97202fdf885be00e10041ec7d1978c'
+    'mingw-w64-ucrt-x86_64-qemu-11.1.1-3.4-any.pkg.tar.zst'               = '772ebea5811df0dd0a723100de715790afe3e326b6c08b217ad0cdb9af1187db'
+    'mingw-w64-ucrt-x86_64-qemu-common-11.1.1-3.4-any.pkg.tar.zst'        = '10b516dad21634a55eefbfae34df378eb1039bc403f313b17444bf2d08978395'
+    'mingw-w64-ucrt-x86_64-qemu-guest-agent-11.1.1-3.4-any.pkg.tar.zst'   = 'f9aec75897cdcaa7356d209c57335bad0909da1ddda683cabf305657d5c8a698'
+    'mingw-w64-ucrt-x86_64-qemu-image-util-11.1.1-3.4-any.pkg.tar.zst'    = '7763e44d39e0e5f7d7e86b1ded6b51ddbc0af7e80a6afa4f9a19330ef70ea6ab'
     'mingw-w64-ucrt-x86_64-virglrenderer-1.3.0-1.1-any.pkg.tar.zst'       = '9d79600ca8d8a10eb7fb17e672a6e2e7d968a6eba590ae44efec6fe28d51f0e3'
-    'mingw-w64-ucrt-x86_64-virglrenderer-venus-1.3.0.e80354b8-8-any.pkg.tar.zst' = '131b304b3f1514ae774e51a69fcbe3710bad9d26a9bc835c3d8220d6231f4ab0'
+    'mingw-w64-ucrt-x86_64-virglrenderer-venus-1.3.0.e80354b8-10-any.pkg.tar.zst' = '4c5724a85ce3bca8e4825450ceb4a143a6bc9e9bee60c5edf08802d3a219b8f1'
 }
 
 function Msys([string]$command) {
@@ -363,9 +394,11 @@ public static extern int WHvGetCapability(int code, out int present, uint size, 
     # The stock virglrenderer cannot show the boot console, and the stock QEMU has no discard
     # on Windows, so the disk image never gives back what the guest frees: both come patched
     # from ChristianBlevens/raigolmi-packages.
+    # They install with nobody asked (Closed: QEMU closed is all they need, Install-Closed).
     if (-not (Patched-Installed @('virglrenderer') $virglVersion)) {
         $missing += @{ What = "the patched virglrenderer $virglVersion (without it the boot screen never shows; MSYS2 is brought up to date first, as MSYS2 requires)"
                        How  = "$packages/virglrenderer-$virglVersion"
+                       Closed = $true
                        Do   = { Install-Patched @(@{ Tag = "virglrenderer-$virglVersion"; Version = $virglVersion
                                                      Names = @('virglrenderer') }) } }
     }
@@ -375,6 +408,7 @@ public static extern int WHvGetCapability(int code, out int present, uint size, 
               (Patched-Installed @('virglrenderer-venus') $venusVersion))) {
         $missing += @{ What = "the patched QEMU $qemuVersion, with the Venus build $venusVersion beside it (without it the disk image never shrinks, and the Venus setting has no QEMU to run; MSYS2 is brought up to date first, as MSYS2 requires)"
                        How  = "$packages/qemu-$qemuVersion and $packages/virglrenderer-venus-$venusVersion"
+                       Closed = $true
                        Do   = { Install-Patched @(@{ Tag = "qemu-$qemuVersion"; Version = $qemuVersion
                                                      Names = @('qemu', 'qemu-common', 'qemu-guest-agent', 'qemu-image-util') },
                                                   @{ Tag = "virglrenderer-venus-$venusVersion"; Version = $venusVersion

@@ -61,7 +61,8 @@ Click the icon at the window's top left for **Settings** (all off until you choo
 `state\settings.ini` in the RaiGolmi folder): *Start RaiGolmi when I sign in to Windows*, *Keep
 Windows awake while RaiGolmi runs* (the screen can still turn off), *Memory* for the machine (8,
 12, 16 or 24 GB, from its next start; a size that would leave Windows under 4 GB is greyed
-out), *Venus (Vulkan)* for the machine's GPU, from its next start (setup installs the QEMU
+out), *Disk size* (128, 200, 256, 512 or 1024 GB, grown at its next start and never made
+smaller; a size the drive could not hold full with 32 GB to spare is greyed out), *Venus (Vulkan)* for the machine's GPU, from its next start (setup installs the QEMU
 build it needs), *Phone alerts*, a box for an ntfy topic (below; from the machine's next
 start) with *Send a test alert* beside it, *Heartbeat*, a box for a healthchecks.io ping URL
 (below), and *Keeper* with *Open the keeper's terminal* (below). To leave it running unattended, also turn on Windows' automatic sign-in
@@ -586,9 +587,8 @@ it instead, and tells you how to apply it there. On Linux, run `host/ci/build-lo
 - There's no XWayland, so X11-only programs don't run in a face. WebKit-based browsers don't
   work either. Firefox does, and so does Chromium with a few flags.
 - The clipboard between Windows and the machine carries text only.
-- The machine has sound only when Windows has both a default playback device and a default
-  recording device, since QEMU's Windows audio opens both. Without either (a PC with speakers
-  but no microphone, say) it starts with no sound card and says so. The agents' projects never
+- The machine has sound only when Windows has a default playback device. Without one it
+  starts with no sound card and says so. The agents' projects never
   need it: a program's audio in a body goes into nothing, or into a WAV file it names.
 - The app isn't signed, and it watches the keyboard so keys like Super reach the machine.
   That combination can make antivirus software suspicious of it. It's built by the
