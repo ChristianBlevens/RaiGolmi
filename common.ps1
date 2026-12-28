@@ -147,7 +147,10 @@ function Apply-Upgrade([string]$image, [string]$archive) {
         $staged = 'oci-archive'
     } else {
         Write-Host "Switching the machine to $image (it downloads the image itself)..."
-        $switch = "sudo bootc switch $image"
+        # A network that drops for seconds would fail the whole upgrade. A pull tried again keeps
+        # the layers it has, and a refusal that is not the network's costs two minutes more.
+        $switch = "for try in 1 2 3 4 5; do sudo bootc switch $image && break; " +
+                  "[ `$try -lt 5 ] || exit 1; echo 'Trying again in 30 seconds...'; sleep 30; done"
         $staged = $image
     }
     & $ssh -n -F $config raigolmi "$switch && rm -f ~/.config/systemd/user/raigolmid.service.d/patched.conf"
