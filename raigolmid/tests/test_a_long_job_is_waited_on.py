@@ -8,6 +8,9 @@ was first seen. A job ends with its tab, and the tab taking its work over is tol
 from __future__ import annotations
 
 import signal
+import threading
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -230,3 +233,85 @@ def test_a_planned_restart_holds_new_jobs_and_names_those_it_waits_on(h, monkeyp
     h.session.jobs.restarting("the keeper asked for an upgrade")
     assert h.session.jobs.restart_cause() is None
     h.session.jobs.start(tab, instance, "suite", ["pytest"], 600, "a guess")
+
+
+def test_a_job_nobody_asks_about_is_paused_with_what_the_machine_was_doing(h):
+    """The watch alone, as the daemon runs it: no call of the tab's reaches the job."""
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.runtime.staged_processes[naming.view(instance)] = ["7\t1\tD\tfolio_wait\trustc bevy_pbr"]
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 300, "a guess")
+    h.launchers.print_job(instance, 1, "Compiling bevy_pbr\n")
+    h.session.jobs.tick()
+    h.launchers.jobs[h.launchers.launcher(instance)][1]["cpu"] = 4.0
+    h.session.jobs.tick()
+    assert h.events_of("job.overrun") == [], "inside its prediction"
+    _past_due(h, tab, "build")
+
+    stop = threading.Event()
+    watch = threading.Thread(target=h.session.jobs.run, args=(stop,))
+    watch.start()
+    deadline = time.monotonic() + 10
+    while not h.events_of("job.overrun") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    stop.set()
+    watch.join()
+
+    assert _signals(h, instance) == [signal.SIGSTOP]
+    [told] = h.events_of("job.overrun")
+    assert told.tab == tab and "paused" in told.data["deliver"]["content"]
+    evidence = told.data["evidence"]
+    assert "folio_wait" in evidence["processes"] and "SwapFree" in evidence["memory"]
+    assert evidence["recent"]["cpu_seconds"] == 4.0 and "bevy_pbr" in evidence["tail"]
+    assert evidence["pressure"].keys() == {"cpu", "io", "memory"}
+    assert h.session.jobs.wait(tab, "build")["evidence"] == evidence
+
+
+def test_a_job_a_restart_ended_is_told_to_its_tab_with_the_time_it_ran(h, monkeypatch):
+    """The machine went off 30 s into the job and came back hours later: the job ran 30 s."""
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 900, "a guess")
+    job = h.session.jobs._jobs[tab]["build"]
+    job["started"] -= 8 * 3600
+    job["until"] -= 8 * 3600
+    job["seen"] = job["started"] + 30
+    monkeypatch.setattr(jobs.boot, "started", lambda: datetime.now(UTC) - timedelta(minutes=1))
+
+    h.session.jobs.tick()
+    h.session.jobs.tick()
+    [gone] = h.events_of("job.gone")
+    assert (gone.tab, gone.data["seconds"]) == (tab, 30)
+    assert "the machine restarted" in gone.data["deliver"]["content"]
+    assert h.events_of("job.overrun") == [], "it never ran past its prediction"
+    [row] = h.session.jobs.similar("myapi", ["cargo", "build"])
+    assert (row["ended"], row["seconds"]) == ("gone", 30)
+    assert h.session.jobs.wait(tab, "build")["seconds"] == 30
+
+
+def test_when_a_job_was_last_seen_outlives_the_daemon(h):
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 900, "a guess")
+    h.session.jobs.tick()
+    seen = h.session.jobs._jobs[tab]["build"]["seen"]
+    h.session.jobs.stopping()
+    assert jobs.Jobs(h.session, h.events)._jobs[tab]["build"]["seen"] == seen
+
+
+def test_a_launcher_that_does_not_answer_is_no_end_and_is_said_once(h):
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 900, "a guess")
+    h.launchers.unreachable.add(instance)
+    h.session.jobs.tick()
+    h.session.jobs.tick()
+    assert len(h.events_of("job.unread")) == 1
+    assert h.events_of("job.gone") == [] and h.events_of("job.pause_failed") == []
+    h.launchers.unreachable.clear()
+    assert h.session.jobs.wait(tab, "build", timeout=0.0)["state"] == "running"
+
+
+def test_a_paused_tabs_job_is_not_timed_while_it_is_frozen(h):
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 900, "a guess")
+    _past_due(h, tab, "build")
+    h.session.intent.tabs[tab].status = "paused"
+    h.session.jobs.tick()
+    assert _signals(h, instance) == [] and h.events_of("job.overrun") == []

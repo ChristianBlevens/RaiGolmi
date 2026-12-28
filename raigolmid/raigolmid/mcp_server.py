@@ -257,7 +257,9 @@ def build_server(client: ApiClient):
                              "is gone (its toolbelt container was recreated or the machine "
                              "restarted, so it left no exit code), or after `timeout` seconds "
                              "(at most 300) with it still running — then call again — or as "
-                             "OVERRUN when it ran past its prediction and is paused. Always "
+                             "OVERRUN when it ran past its prediction and is paused, with "
+                             "`evidence` of what it and the machine were doing just before "
+                             "the pause (also in `history`). Always "
                              "returns the end of what it printed, so a run that crashed says "
                              "how.")
     def job_wait(name: str, timeout: float = 300.0) -> dict[str, Any]:

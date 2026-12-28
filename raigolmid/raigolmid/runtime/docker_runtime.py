@@ -286,7 +286,8 @@ class DockerRuntime(ContainerRuntime):
 
     def processes(self, name_or_id: str) -> str:
         try:
-            top = self._client.containers.get(name_or_id).top(ps_args="-eo pid,ppid,etime,args")
+            top = self._client.containers.get(name_or_id).top(
+                ps_args="-eo pid,ppid,stat,wchan:24,etime,time,rss,args")
         except (NotFound, APIError) as exc:
             raise RuntimeError_(f"could not list the processes of '{name_or_id}': {exc}") from exc
         return "\n".join("\t".join(row) for row in [top["Titles"], *(top["Processes"] or [])])

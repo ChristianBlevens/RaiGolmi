@@ -2425,5 +2425,6 @@ class Session:
                 if (c := self.runtime.inspect(naming.agent(tab_id))) is not None
                 and c.running], restart=self.jobs.restart_cause())
             self.store.save(self.intent)
+        self.jobs.stopping()
         self.debouncer.cancel_all()
         self.queues.close_all()

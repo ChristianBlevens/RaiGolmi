@@ -34,6 +34,14 @@ A job ends with its tab (`close`): the tab's sandbox is its own and stops with i
 passes to the tab that takes its work over. One still running is ended, each end not
 yet seen is a ledger row saying why, and the successor is told how each ended.
 
+The watch looks at every job each `POLL_SECONDS`, asked about or not, and keeps when it was last
+seen running (`seen`), written every `SEEN_SECONDS` and as the daemon stops. A job that is gone
+ran until then: the machine may have been off for hours since, which is no time of the job's. Its
+tab is told (`job.gone`), since a tab whose turn was cut off with the machine may not ask, and a
+job gone unsaid reads as one that hung. A paused tab's jobs are frozen with it and not looked at.
+What the machine was doing as a job ran past its prediction is read before the pause and kept
+on `job.overrun` (`overrun.py`).
+
 A machine restart ends every job, so one the keeper plans for an upgrade waits on them: the
 launcher asks `restarting` until none runs, and each ask holds new starts for `HOLD_SECONDS`,
 long enough for the upgrade to reach its shutdown. The cause is kept for the stop record
@@ -52,12 +60,15 @@ import shlex
 import signal
 import threading
 import time
+from collections import deque
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from . import boot, naming, overrun
 from .events import Event, EventLog, append_lines, read_lines
 from .intent import load_json, save_json
-from .launcher.client import LauncherError
+from .launcher.client import LauncherError, LauncherUnreachable
+from .runtime import RuntimeError_
 
 if TYPE_CHECKING:
     from .session import Session
@@ -68,6 +79,10 @@ if TYPE_CHECKING:
 WAIT_MOST = 300.0
 POLL_SECONDS = 5.0
 PROGRESS_SECONDS = 60.0
+# How often `seen` is written while a job runs: how far off a gone job's time can be after a
+# machine that lost power. And how far back an overrun's CPU and output are read.
+SEEN_SECONDS = 60.0
+RECENT_SECONDS = 300.0
 # How much of the end of what a job printed `wait` and `jobs` hand back.
 TAIL_CHARS = 3000
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -81,6 +96,10 @@ NO_CAUSE = re.compile(r"(it'?s |it is )?(still )?(running|building|compiling|wor
 SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
 # How long one `restarting` holds new jobs: past the upgrade's download, staging and shutdown.
 HOLD_SECONDS = 20 * 60.0
+
+
+# A launcher asked about a job that refused, could not be reached, or did not answer in time.
+UNANSWERED = (LauncherError, LauncherUnreachable, OSError)
 
 
 class JobError(Exception):
@@ -115,6 +134,11 @@ class Jobs:
         self._jobs: dict[str, dict[str, dict[str, Any]]] = load_json(self.path, "jobs") or {}
         # The planned restart's cause and when its hold on new jobs ends (`restarting`).
         self._restart: tuple[str, float] | None = None
+        self._seen_saved = 0.0
+        # Each running job's (time, CPU seconds, bytes printed) over `RECENT_SECONDS`, and the
+        # jobs whose launcher did not answer the last look.
+        self._recent: dict[tuple[str, str], deque[tuple[float, float | None, int]]] = {}
+        self._unread: set[tuple[str, str]] = set()
         # A job started with no prediction cannot be timed, and one with no body has no ledger
         # to end in (both written by an earlier daemon); its tab is told it is forgotten.
         for tab, named in self._jobs.items():
@@ -124,6 +148,9 @@ class Jobs:
                     "content": f"Your job {name!r} was started by an earlier daemon and is no "
                                "longer tracked; it still runs in your toolbelt container",
                     "meta": {"from": "daemon"}})
+            for job in named.values():
+                # One an earlier daemon started was last known running as it started.
+                job.setdefault("seen", job["started"])
 
     def _save(self) -> None:
         save_json(self.path, self._jobs)
@@ -145,13 +172,14 @@ class Jobs:
 
     def _end(self, tab_id: str, name: str, job: dict[str, Any], ended: str,
              exit_code: int | None = None, why: str | None = None, tail: str = "",
-             printed: int = 0) -> None:
+             printed: int = 0, tell: bool = False) -> None:
         """Once per job, when its end is first seen: kept on the job as it was then, and a row
-        in its body's ledger."""
+        in its body's ledger. A gone job ran until it was last seen running. `tell` says a gone
+        one to its tab, for an end the tab did not ask about."""
         with self._lock:
             if "end" in job:
                 return
-            seconds = round(time.time() - job["started"])
+            seconds = round((job["seen"] if ended == "gone" else time.time()) - job["started"])
             job["end"] = {"ended": ended, "exit_code": exit_code, "why": why, "tail": tail,
                           "printed": printed, "seconds": seconds}
             self._save()
@@ -166,7 +194,19 @@ class Jobs:
             append_lines(path, [json.dumps(row)])
         self.events.emit("job.ended", tab=tab_id, instance=job["instance"], name=name,
                          ended=ended, exit_code=exit_code, withdraws=f"job {name}")
-        if row["under"]:
+        if ended == "gone":
+            self.events.emit("job.gone", tab=tab_id, instance=job["instance"], name=name,
+                             why=why, seconds=seconds, expect=job["expect"],
+                             **({"deliver": {
+                                 "content": f"Your job {name!r} ({' '.join(job['cmd'])}) is "
+                                            f"gone: {why}. It was last seen running {seconds} s "
+                                            f"after it started, against a prediction of "
+                                            f"{job['expect']} s, and nothing of it runs any "
+                                            "more. Start it again if you still need it; what it "
+                                            "was writing when it was ended may be half-written, "
+                                            "a build tool's incremental cache included.",
+                                 "meta": {"from": "daemon"}}} if tell else {}))
+        elif row["under"]:
             self.events.emit("job.under", tab=tab_id, instance=job["instance"], name=name,
                              expect=job["expect"], seconds=seconds)
 
@@ -203,8 +243,9 @@ class Jobs:
         job = {"instance": instance_id, "launcher": launcher, "proc": proc, "cmd": cmd,
                "cwd": cwd, "body": self._body(tab_id), "started": now, "expect": expect, "basis": basis,
                "until": now + expect, "overruns": 0, "overrun": None, "defences": [],
-               "mark": {"cpu": 0.0, "printed": 0}}
+               "mark": {"cpu": 0.0, "printed": 0}, "seen": now}
         with self._lock:
+            self._recent.pop((tab_id, name), None)
             self._jobs.setdefault(tab_id, {})[name] = job
             self._save()
         self.events.emit("job.started", tab=tab_id, instance=instance_id, name=name, cmd=cmd,
@@ -254,12 +295,16 @@ class Jobs:
     def _known(self, job: dict[str, Any]) -> dict[str, Any] | str:
         """The launcher's record of the job, or why there is none."""
         instance = job["instance"]
+        booted = boot.started()
+        if job["seen"] < booted.timestamp():
+            return (f"the machine restarted (it came up at {booted:%Y-%m-%d %H:%M:%S} UTC), "
+                    "which ended the job and left no exit code")
         if self.session.views.get(instance) is None:
             return (f"{instance}'s toolbelt container is not running: the job ended with it, "
                     "and left no exit code")
         try:
             known = self.session.views.client(instance).process(job["launcher"], job["proc"])
-        except LauncherError as exc:
+        except UNANSWERED as exc:
             raise JobError(f"the toolbelt's launcher could not be asked about the job: {exc}"
                            ) from exc
         if known is None:
@@ -270,7 +315,7 @@ class Jobs:
     def _tail(self, job: dict[str, Any]) -> str:
         try:
             printed = self.session.views.client(job["instance"]).scrollback(job["proc"])
-        except LauncherError as exc:
+        except UNANSWERED as exc:
             raise JobError(f"the toolbelt's launcher could not give what the job printed: "
                            f"{exc}") from exc
         # Read back from a terminal, whose line ends are \r\n.
@@ -294,6 +339,8 @@ class Jobs:
                 out["printed"] = known["printed"]
                 if tail:
                     out["tail"] = self._tail(job)
+                    if job["overrun"] is not None:
+                        out["evidence"] = job["overrun"]["evidence"]
                 return out
         end = job["end"]
         if end["ended"] == "gone":
@@ -313,13 +360,13 @@ class Jobs:
         return round(time.time() - job["started"])
 
     def _overrun_said(self, job: dict[str, Any]) -> dict[str, Any]:
-        overrun = job["overrun"]
-        said = {"overrun": overrun["count"], "predicted": overrun["predicted"],
-                "daemon_reading": overrun["reading"],
+        run_past = job["overrun"]
+        said = {"overrun": run_past["count"], "predicted": run_past["predicted"],
+                "daemon_reading": run_past["reading"],
                 "to_do": ("paused: say why it is taking longer with `job_defend` (a cause, "
                           "evidence it is progressing, and a new prediction), or end it with "
                           "`job_stop`")}
-        if overrun["count"] == STRIKES - 1:
+        if run_past["count"] == STRIKES - 1:
             said["to_do"] += (f"; a prediction wrong {STRIKES} times ends it, so check what it "
                               "is really doing before you defend it again")
         return said
@@ -337,6 +384,7 @@ class Jobs:
             if isinstance(known, str) or known["exit"] is not None:
                 return
             struck = job["overruns"] + 1 >= STRIKES
+            evidence = self._evidence(tab_id, name, job)
             client = self.session.views.client(job["instance"])
             try:
                 if struck:
@@ -365,7 +413,8 @@ class Jobs:
                 job["struck"] = True
             else:
                 job["overrun"] = {"count": job["overruns"], "at": time.time(),
-                                  "predicted": predicted, "reading": reading}
+                                  "predicted": predicted, "reading": reading,
+                                  "evidence": evidence}
             self._save()
         seconds = round(time.time() - job["started"])
         message = (f"Your job {name!r} ({' '.join(job['cmd'])}) has run {seconds} s against "
@@ -380,9 +429,68 @@ class Jobs:
             message += "It is paused, its work kept: " + self._overrun_said(job)["to_do"] + "."
         self.events.emit("job.overrun", tab=tab_id, instance=job["instance"], name=name,
                          count=job["overruns"], seconds=seconds, predicted=predicted,
-                         reading=reading, struck=struck,
+                         reading=reading, struck=struck, evidence=evidence,
                          deliver={"content": message,
                                   "meta": {"from": "daemon", "standing": f"job {name}"}})
+
+    def _evidence(self, tab_id: str, name: str, job: dict[str, Any]) -> dict[str, Any]:
+        """The machine as the job runs past its prediction, with the job's own last minutes and
+        the end of what it printed."""
+        recent = self._recent.get((tab_id, name))
+        moved = None
+        if recent and len(recent) > 1:
+            (t0, cpu0, printed0), (t1, cpu1, printed1) = recent[0], recent[-1]
+            moved = {"over_seconds": round(t1 - t0),
+                     "cpu_seconds": (None if cpu0 is None or cpu1 is None
+                                     else round(cpu1 - cpu0, 1)),
+                     "bytes_printed": printed1 - printed0}
+        try:
+            tail = self._tail(job)
+        except JobError as exc:
+            tail = f"(not read: {exc})"
+        return {"recent": moved, "tail": tail,
+                **overrun.evidence(self.session.runtime, naming.view(job["instance"]),
+                                   job["started"])}
+
+    def _look(self, tab_id: str, name: str, job: dict[str, Any]) -> None:
+        """The job seen running, or its end recorded; a gone one is told to its tab."""
+        key = (tab_id, name)
+        with self._lock:
+            if "end" in job:
+                self._recent.pop(key, None)
+                self._unread.discard(key)
+                return
+            try:
+                known = self._known(job)
+                if isinstance(known, str):
+                    self._end(tab_id, name, job, "gone", why=known, tell=True)
+                    return
+                if known["exit"] is not None:
+                    self._state(tab_id, name, job)
+                    return
+            except (JobError, RuntimeError_) as exc:
+                # Not an end: a launcher may be slow to answer or its container stopping. Past
+                # the prediction, `_due` says it as the fault it is then.
+                if key not in self._unread:
+                    self._unread.add(key)
+                    self.events.emit("job.unread", tab=tab_id, instance=job["instance"],
+                                     name=name, error=f"{type(exc).__name__}: {exc}")
+                return
+            self._unread.discard(key)
+            now = time.time()
+            job["seen"] = now
+            recent = self._recent.setdefault(key, deque())
+            recent.append((now, known["cpu"], known["printed"]))
+            while recent[0][0] < now - RECENT_SECONDS:
+                recent.popleft()
+            if now - self._seen_saved >= SEEN_SECONDS:
+                self._seen_saved = now
+                self._save()
+
+    def stopping(self) -> None:
+        """The daemon stops, often with the machine: when each job was last seen is written."""
+        with self._lock:
+            self._save()
 
     def tick(self) -> None:
         # A tab gone from the intent with its jobs still here closed while the daemon was
@@ -400,7 +508,11 @@ class Jobs:
             mine = [(tab, name, job) for tab, named in self._jobs.items()
                     for name, job in named.items()]
         for tab_id, name, job in mine:
+            tab = self.session.intent.tabs.get(tab_id)
+            if tab is not None and tab.status == "paused":
+                continue
             try:
+                self._look(tab_id, name, job)
                 self._due(tab_id, name, job)
             except Exception as exc:                       # noqa: BLE001
                 # Said rather than raised: this thread ending would end the daemon.

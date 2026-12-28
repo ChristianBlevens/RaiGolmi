@@ -122,6 +122,8 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
                               f"({e.data['seconds']} s against {e.data['predicted']} s) and is "
                               + ("ended: wrong three times, it is not the task it was taken "
                                  "for" if e.data["struck"] else "paused until it says why")),
+    "job.gone": lambda e: (f"its job {e.data['name']} is gone after {e.data['seconds']} s of a "
+                           f"predicted {e.data['expect']} s: {e.data['why']}"),
     "job.undefended": lambda e: (f"ended its turn with its job {e.data['name']} paused past its "
                                  "prediction and undefended"),
     "job.stopped": lambda e: f"stopped its job {e.data['name']}: {e.data['reason']}",
