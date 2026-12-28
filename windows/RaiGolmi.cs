@@ -561,10 +561,12 @@ class Window : Form
     bool windowsEnding;
     // setup.ps1 -Unattended, started for the keeper, while it runs with this launcher open.
     volatile bool upgrading;
-    // The shutdown in progress was asked for while a setup ran, which closes the window to
-    // upgrade: how it ends is setup's doing and never the user's decision, whether or not this
-    // launcher started that setup and whether or not it has ended since.
+    // The shutdown in progress was asked for by a setup closing the window to upgrade: how it
+    // ends is setup's doing and never the user's decision, whether or not this launcher started
+    // that setup and whether or not it has ended since. A person's close while setup runs is
+    // theirs, and leaves the machine closed.
     bool closedBySetup;
+    DateTime shutdownAt;
     Process setup;
     // A request from the keeper's inbox waits for the window's thread.
     volatile bool requestQueued;
@@ -1830,13 +1832,36 @@ class Window : Form
                                   "setup failed with code " + code) + "; its output is in " + Keeper.SetupLog);
         TellKeeper();
         // Setup waits five minutes for the guest to power off (common.ps1 Close-RaiGolmi) and
-        // then stops, leaving nobody to end a shutdown that hangs. OnQemuExited starts it again.
-        if (closedBySetup && !poweredOff)
+        // then stops, leaving nobody to end a shutdown that hangs. A setup that ended sooner
+        // leaves the guest the rest of that time, since a kill can lose what it is still
+        // writing. OnQemuExited starts it again.
+        if (!closedBySetup || poweredOff)
+            return;
+        TimeSpan left = SetupShutdown - (DateTime.UtcNow - shutdownAt);
+        if (left <= TimeSpan.Zero)
         {
-            Note("powered off without asking: setup ended before the guest had shut down");
-            poweredOff = true;
-            qemu.Kill();
+            PowerOffAfterSetup();
+            return;
         }
+        var deadline = new System.Windows.Forms.Timer { Interval = (int)left.TotalMilliseconds + 1 };
+        deadline.Tick += delegate
+        {
+            deadline.Dispose();
+            PowerOffAfterSetup();
+        };
+        deadline.Start();
+    }
+
+    static readonly TimeSpan SetupShutdown = TimeSpan.FromMinutes(5);
+
+    void PowerOffAfterSetup()
+    {
+        if (exited || poweredOff)
+            return;
+        Note("powered off without asking: setup ended and the guest did not shut down within " +
+             SetupShutdown.TotalMinutes + " minutes");
+        poweredOff = true;
+        qemu.Kill();
     }
 
     // A failure the user has to know about: in the log, and in front of them.
@@ -1948,7 +1973,9 @@ class Window : Form
         e.Cancel = true;
         if (!shutdownSent)
         {
-            closedBySetup = upgrading || Keeper.SetupRuns();
+            closedBySetup = Keeper.SetupCloses();
+            if (!closedBySetup && Keeper.SetupRuns())
+                Note("closed by the user while setup was upgrading the machine, so it stays closed");
             try
             {
                 AskGuestToShutDown();
@@ -1968,6 +1995,13 @@ class Window : Form
             }
             return;
         }
+        // Setup reached its own close with the guest already going down: it opens the machine
+        // again after, and nobody may be there to answer a box.
+        if (Keeper.SetupCloses())
+        {
+            closedBySetup = true;
+            return;
+        }
         // A second close while the guest is still shutting down is the user deciding.
         OfferPowerOff("RaiGolmi was asked to shut down and has not finished.");
     }
@@ -1980,6 +2014,7 @@ class Window : Form
             d.StopListening();
         Qmp.Execute(machine.ControlPort, "system_powerdown", null);
         shutdownSent = true;
+        shutdownAt = DateTime.UtcNow;
         Note("asked the guest to shut down");
         ShowShuttingDown();
     }
@@ -2108,7 +2143,7 @@ class Window : Form
     async void ReportExit(bool alerted = false)
     {
         bool onPurpose = recovering == null && (shutdownSent || poweredOff || qemu.ExitCode == 0);
-        bool forSetup = upgrading || closedBySetup;
+        bool forSetup = closedBySetup;
         string log;
         lock (stderr) log = stderr.ToString();
         bool memoryRefused = log.Contains(MemoryMapRefused) && machine.Settings.Memory != Settings.DefaultMemory;
@@ -2785,6 +2820,18 @@ sealed class Keeper
             setup.ReleaseMutex();
             return false;
         }
+    }
+
+    // Whether a setup is closing this window now: common.ps1 Close-RaiGolmi holds this event from
+    // before it asks until the launcher has gone. build.ps1 closes the window the same way without
+    // setup's mutex, and opens nothing the launcher could tell had failed, so it counts as a person.
+    public static bool SetupCloses()
+    {
+        EventWaitHandle closing;
+        if (!EventWaitHandle.TryOpenExisting(@"Local\RaiGolmi-setup-closing", out closing))
+            return false;
+        closing.Dispose();
+        return SetupRuns();
     }
 
     static bool Alive(int pid)

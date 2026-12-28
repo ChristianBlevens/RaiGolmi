@@ -182,12 +182,19 @@ function Apply-Upgrade([string]$image, [string]$archive) {
 # Closed as a person closes it, so the launcher stops taking frames before the guest shuts
 # down (Display.StopListening) and the shutdown cannot abort QEMU. A launcher that setup
 # closes records itself as upgrading: its keeper door leaves it closed while setup runs, and
-# starts it once setup has ended without opening it (RaiGolmi.cs Keeper.DoorReason).
+# starts it once setup has ended without opening it (RaiGolmi.cs Keeper.DoorReason). The event
+# exists only while setup closes the window, which is how the launcher tells this close from a
+# person's, made while setup runs (Keeper.SetupCloses).
 function Close-RaiGolmi([string]$why) {
-    foreach ($p in Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
-        if (-not $p.CloseMainWindow()) { Fail "RaiGolmi has no window to close; close it, then open it again $why." }
+    $closing = [System.Threading.EventWaitHandle]::new($true, 'ManualReset', 'Local\RaiGolmi-setup-closing')
+    try {
+        foreach ($p in Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
+            if (-not $p.CloseMainWindow()) { Fail "RaiGolmi has no window to close; close it, then open it again $why." }
+        }
+        Wait-Process -Name RaiGolmi -Timeout 300 -ErrorAction SilentlyContinue
+    } finally {
+        $closing.Dispose()
     }
-    Wait-Process -Name RaiGolmi -Timeout 300 -ErrorAction SilentlyContinue
     if (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
         Fail "The machine did not power off within 5 minutes. Close RaiGolmi and open it again $why."
     }
