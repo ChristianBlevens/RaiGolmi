@@ -764,17 +764,20 @@ SCREEN_ESCAPE = re.compile(r"\x1b\[([0-?]*)[ -/]*([@-~])|\x1b\][^\x07\x1b]*(?:\x
 
 
 def _drawn(stream: str, columns: int, lines: int) -> str:
-    """The screen a stream leaves on a terminal `columns` by `lines`, as its rows of text.
+    """What a stream leaves on a terminal `columns` by `lines`, as its rows of text: those that
+    scrolled off its top, then the screen. A pane a few rows high has scrolled the token away
+    by the time Claude Code ends, under the lines it writes after it.
 
     Claude Code draws by moving the cursor: over a space it already drew, down to a line it
     keeps, back up to redraw a frame. Read as plain text that run glues one line onto the
     next, so it is played onto a grid, as the terminal does, and the grid is what was shown.
     Only what moves the cursor or writes a cell is followed; colours and links are skipped."""
     grid = [[" "] * columns for _ in range(lines)]
+    above: list[list[str]] = []
     row = col = 0
 
     def scroll() -> None:
-        grid.pop(0)
+        above.append(grid.pop(0))
         grid.append([" "] * columns)
 
     at = 0
@@ -828,7 +831,7 @@ def _drawn(stream: str, columns: int, lines: int) -> str:
                 grid[row][col:] = [" "] * (columns - col)
                 for below in range(row + 1, lines):
                     grid[below] = [" "] * columns
-    return "\n".join("".join(cells).rstrip() for cells in grid)
+    return "\n".join("".join(cells).rstrip() for cells in above + grid)
 
 
 class _Masked:
