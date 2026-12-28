@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import http.client
 import logging
+import queue
 import secrets
 import socket
 import struct
@@ -69,9 +70,35 @@ REPAIRS = {
 }
 
 
+def bounded(ask: Callable[[], Any], seconds: float) -> Any:
+    """`ask`'s answer, or `TimeoutError` past `seconds`. A lookup takes no timeout and waits
+    minutes on a name service that hangs, which is one of the faults looked for; the thread left
+    behind ends when it does."""
+    done: queue.SimpleQueue[tuple[Any, OSError | None]] = queue.SimpleQueue()
+
+    def run() -> None:
+        try:
+            done.put((ask(), None))
+        except OSError as exc:
+            done.put((None, exc))
+
+    threading.Thread(target=run, name="reach-ask", daemon=True).start()
+    try:
+        answer, failed = done.get(timeout=seconds)
+    except queue.Empty:
+        raise TimeoutError(f"no answer in {seconds:.0f} seconds") from None
+    if failed is not None:
+        raise failed
+    return answer
+
+
 def probe(upstream: str = UPSTREAM) -> str | None:
     """Why the API does not answer, or None when it does."""
     url = urlsplit(upstream)
+    try:
+        bounded(lambda: socket.getaddrinfo(url.hostname, url.port), ANSWER_SECONDS)
+    except OSError as exc:
+        return str(exc)
     connect = (http.client.HTTPSConnection if url.scheme == "https"
                else http.client.HTTPConnection)
     conn = connect(url.hostname, url.port, timeout=ANSWER_SECONDS)
@@ -88,7 +115,8 @@ def probe(upstream: str = UPSTREAM) -> str | None:
 def addresses(host: str) -> tuple[str, ...]:
     """Raises `OSError` when the name service finds none."""
     return tuple(dict.fromkeys(
-        info[4][0] for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)))
+        info[4][0] for info in bounded(
+            lambda: socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM), ANSWER_SECONDS)))
 
 
 def connects(address: str) -> bool:
@@ -229,14 +257,13 @@ class Reach:
                          "error": error, "repairs": []}
             self._keep()
             self.events.emit("api.unreachable", **self._out)
-            self._repair_at = now
-        if now < self._repair_at:
+        elif now < self._repair_at:
             return
-        self._repair_at = now + REPAIR_SECONDS
-        cause = self._diagnose(self._known)
-        if cause != self._out["cause"]:
+        elif (cause := self._diagnose(self._known)) != self._out["cause"]:
             self._out["cause"] = cause
             self.events.emit("api.cause", cause=cause, error=error)
+        self._repair_at = now + REPAIR_SECONDS
+        cause = self._out["cause"]
         if cause in REPAIRS:
             did = self._repair(cause)
             self._out["repairs"].append(did)

@@ -126,6 +126,18 @@ def test_what_is_out_is_told_by_what_still_answers(monkeypatch):
     assert seen == [reach.NETWORK, reach.DNS, reach.NAMES, reach.API, reach.NETWORK, reach.LINK]
 
 
+def test_a_lookup_that_hangs_is_given_up(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(reach.socket, "getaddrinfo", lambda *args, **kwargs: release.wait(30))
+    monkeypatch.setattr(reach, "ANSWER_SECONDS", 0.2)
+    try:
+        assert "no answer" in reach.probe()
+        with pytest.raises(TimeoutError):
+            reach.addresses("api.example")
+    finally:
+        release.set()
+
+
 def test_a_dns_answer_is_read_as_one_only_with_an_address(monkeypatch):
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     server.bind(("127.0.0.1", 0))
