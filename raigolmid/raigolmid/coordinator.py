@@ -415,7 +415,9 @@ class Coordinator:
         self._woken = False
         self._wake_turn: str | None = None
         self._wait = IDLE_SECONDS
-        self._limited = False
+        # What keeps every tab from working, by its event's first word: the account's usage limit
+        # and an API that cannot be reached.
+        self._stopped: set[str] = set()
         self.faults = Faults(session.paths, events)
         # A keeper is given its time to look from here (`Faults.gone`).
         self._started = time.time()
@@ -433,8 +435,9 @@ class Coordinator:
                 self.announce()
 
     def on_event(self, event: Event) -> None:
-        if event.type in ("account.limited", "account.resumed"):
-            self._limited = event.type == "account.limited"
+        if event.type in ("account.limited", "account.resumed", "api.unreachable", "api.reached"):
+            (self._stopped.add if event.type in ("account.limited", "api.unreachable")
+             else self._stopped.discard)(event.type.partition(".")[0])
             self._quiet_since = self._machine_quiet_since = event.ts
             return
         if event.type == "tabs.reopened":
@@ -570,7 +573,7 @@ class Coordinator:
     def _wake_if_idle(self, now: float) -> None:
         intent = self.session.intent
         machine = intent.machine_tab()
-        if (self._woken or self._limited or not running(self.session) or machine is None
+        if (self._woken or self._stopped or not running(self.session) or machine is None
                 or machine.status != "running" or machine.busy):
             return
         managed = [t for t in intent.tabs.values() if t.managed]

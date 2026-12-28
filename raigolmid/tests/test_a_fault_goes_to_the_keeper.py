@@ -315,9 +315,10 @@ def test_keeper_py_and_the_daemon_understand_each_other(h, monkeypatch, tmp_path
     def probe() -> dict:
         return {"reachable": True, "daemon": "active", "restarts": 0, "line_out": None,
                 "held": False, "run_working": False, "last_event": None, "faults_error": None,
+                "unreachable": None,
                 **rai(paths, ["seen"])["result"]}
     loop = k.Keeper(paths, time.time, time.monotonic, probe, session, lambda refused: ("ready", ""),
-                    lambda *push: None, lambda args: rai(paths, args), lambda: "")
+                    lambda *push: None, lambda args: rai(paths, args), lambda: "", lambda: True)
     k.write_json(paths.launcher_json, {"state": "running", "at": "now", "why": None})
     loop.check()
     assert asked == [k.HELD_FOR_NOTES, 0], "held once for the note, then asked"

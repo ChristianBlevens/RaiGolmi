@@ -134,7 +134,7 @@ def unstuck_message(note: str) -> str:
 
 
 class Stalls:
-    """Subscribed at construction, for the account's limit."""
+    """Subscribed at construction, for what stops every tab."""
 
     def __init__(self, session: "Session", events: EventLog) -> None:
         self.session = session
@@ -142,7 +142,8 @@ class Stalls:
         self._sub = events.subscribe()
         self._watches: dict[str, Watch] = {}
         self._unread: dict[str, str] = {}      # tab -> why its working copy was last unreadable
-        self._limited = False
+        # As `Coordinator._stopped`.
+        self._stopped: set[str] = set()
         self._next_tick = 0.0
 
     def run(self, stop: threading.Event) -> None:
@@ -155,11 +156,11 @@ class Stalls:
                 self.tick(now)
 
     def on_event(self, event: Event) -> None:
-        if event.type == "account.limited":
-            self._limited = True
-        elif event.type == "account.resumed":
-            # Every clock stood still with the account: they start again from now.
-            self._limited = False
+        if event.type in ("account.limited", "api.unreachable"):
+            self._stopped.add(event.type.partition(".")[0])
+        elif event.type in ("account.resumed", "api.reached"):
+            # Every clock stood still meanwhile: they start again from now.
+            self._stopped.discard(event.type.partition(".")[0])
             self._watches.clear()
         elif event.type == "agent.restarted" and event.tab is not None:
             self._watches.pop(event.tab, None)
@@ -174,7 +175,7 @@ class Stalls:
             watch.moved_at, watch.stalled = event.ts, False
 
     def tick(self, now: float) -> None:
-        if self._limited:
+        if self._stopped:
             return
         tabs = dict(self.session.intent.tabs)
         for tab_id in list(self._watches):

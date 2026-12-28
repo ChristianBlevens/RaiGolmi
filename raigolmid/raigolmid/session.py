@@ -2368,6 +2368,8 @@ class Session:
                 "queues": self.queues.depths(),
                 # What the plan has left, which sets how widely a tab works (`limits.py`).
                 "plan": plan_view(load_json(self.paths.plan, "plan"), time.time()),
+                # Since when and why the API cannot be reached, or None (`reach.py`).
+                "unreachable": load_json(self.paths.unreachable, "the API's outage"),
                 "agents": [
                     {"tab": t.tab_id,
                      "scope": "janitor" if t.janitor else "machine" if t.machine

@@ -98,6 +98,11 @@ class Paths:
         return self.state / "plan.json"
 
     @property
+    def unreachable(self) -> Path:
+        """The outage while the API cannot be reached: since when, and why (`reach.py`)."""
+        return self.state / "unreachable.json"
+
+    @property
     def line_out(self) -> Path:
         """When each cause last went out on the phone line, and since when the API has
         refused every tab (`lineout.py`), so a restart neither resends nor forgets."""

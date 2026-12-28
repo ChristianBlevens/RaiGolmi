@@ -226,6 +226,8 @@ class Channels:
                 self._tabs[tab_id] = Tab(session_up=True)
         self.messages = Messages(session, events, session.paths.messages)
         self._hold_until = 0.0
+        # The API cannot be reached (`reach.py`): not even the probe is pushed.
+        self._unreachable = False
         # Each handover's record until the coordinator asks for it, by the successor's id.
         self._handed_on: dict[str, HandedOn] = {}
         self._restaters: dict[str, Callable[[Message], str | None]] = {}
@@ -252,6 +254,10 @@ class Channels:
                 self.on_event(event)
 
     def on_event(self, event: Event) -> None:
+        if event.type in ("api.unreachable", "api.reached"):
+            with self._lock:
+                self._unreachable = event.type == "api.unreachable"
+            return
         if event.type in ("account.limited", "account.resumed"):
             # A push while the account's usage limit holds would only fail (`limits.py`).
             with self._lock:
@@ -457,7 +463,7 @@ class Channels:
                 self.events.emit("channel.repushed", tab=tab_id, seq=pushed.seq,
                                  cause=pushed.message.cause, pushes=pushed.pushes)
                 return self._item(pushed)
-            if not idle or not tab.session_up or not tab.queue:
+            if not idle or not tab.session_up or not tab.queue or self._unreachable:
                 return None
             if time.time() < self._hold_until:
                 probe = next((m for m in tab.queue if m.meta.get(PROBE)), None)
@@ -489,7 +495,8 @@ class Channels:
             with self._lock:
                 tab = self._tabs.get(tab_id)
                 if (tab is None or tab.pushed is not None or not tab.session_up
-                        or not tab.queue or time.time() < self._hold_until):
+                        or not tab.queue or self._unreachable
+                        or time.time() < self._hold_until):
                     return
                 head = tab.queue[0]
                 restate = self._restaters.get(head.cause)
@@ -520,7 +527,7 @@ class Channels:
         in one turn, so a notice waiting at the head would hold every direction until it ends."""
         self._catch_up()
         agent = self.session.intent.tabs.get(tab_id)
-        if agent is None or not agent.busy or time.time() < self._hold_until:
+        if agent is None or not agent.busy or self._unreachable or time.time() < self._hold_until:
             return []
         taken: list[str] = []
         with self._lock:

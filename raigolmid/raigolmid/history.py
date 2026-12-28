@@ -32,7 +32,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Callable
 
-from . import settings
+from . import reach, settings
 from .events import Event, EventLog
 from .intent import BrokenState, load_json, save_json
 from .paths import Paths
@@ -197,6 +197,10 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
            if e.data["hold_until"] is None else "the tabs it cut off continue at "
            + time.strftime("%H:%M", time.localtime(e.data["hold_until"])))),
     "account.resumed": lambda e: "the account's usage limit is over",
+    "api.unreachable": lambda e: (f"the API cannot be reached: {reach.CAUSES[e.data['cause']]}; "
+                                  "the tabs it cut off continue once it answers"),
+    "api.repaired": lambda e: f"to reach the API again the daemon ran {e.data['did']}",
+    "api.reached": lambda e: f"{reach.outage(e.data)}; it answers again",
     "machine.restarting": lambda e: (
         f"the machine is to restart: {e.data['cause']}; new jobs wait until it is back"
         + (f", and the restart waits for {', '.join(e.data['running'])} to end"

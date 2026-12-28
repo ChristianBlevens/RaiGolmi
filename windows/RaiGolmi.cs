@@ -661,6 +661,7 @@ class Window : Form
         renderer = new Renderer(this, Note);
         new Thread(Connect) { IsBackground = true, Name = "display" }.Start();
         watcher = new System.Threading.Timer(delegate { Watch(); }, null, 5000, 10000);
+        NetworkWatch.Start(Note, () => machine.Keeper != null);
         ApplySetting(machine.Settings.ApplyKeepAwake);
         if (machine.Keeper != null)
         {
@@ -2423,7 +2424,7 @@ sealed class Keeper
 {
     static readonly string Folder = Path.Combine(Launcher.Project, "keeper");
     static readonly string Inbox = Path.Combine(Folder, "inbox");
-    static readonly string Outbox = Path.Combine(Folder, "outbox");
+    public static readonly string Outbox = Path.Combine(Folder, "outbox");
     static readonly string StateFile = Path.Combine(Outbox, "launcher.json");
     public static readonly string SetupLog = Path.Combine(Outbox, "setup.log");
     static readonly string ComposeFile = Path.Combine(Folder, "compose.yml");
@@ -2930,14 +2931,14 @@ sealed class Keeper
         }
     }
 
-    static string Ended(int? code)
+    public static string Ended(int? code)
     {
         return code == null ? "did not finish" : "exited with code " + code;
     }
 
     // One command to its end, or killed at `most` with a null code. What it said is on one line. A
     // program it left running may hold its output open, so that is not waited on for long.
-    static (int? Code, string Said) Run(ProcessStartInfo info, TimeSpan most)
+    public static (int? Code, string Said) Run(ProcessStartInfo info, TimeSpan most)
     {
         using (Process p = Process.Start(info))
         {
@@ -3085,7 +3086,7 @@ sealed class Keeper
 
     static ProcessStartInfo Docker(string arguments) { return Captured("docker", arguments); }
 
-    static ProcessStartInfo Captured(string program, string arguments)
+    public static ProcessStartInfo Captured(string program, string arguments)
     {
         var info = new ProcessStartInfo(program, arguments);
         info.UseShellExecute = false;

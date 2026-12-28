@@ -14,7 +14,7 @@ T0 = 1_800_000_000.0
 HEALTHY = {"reachable": True, "daemon": "active", "restarts": 0, "line_out": None,
            "held": False, "hold": None,
            "run_working": True, "last_event": {"type": "agent.busy", "age_s": 30},
-           "faults": [], "faults_error": None, "plan": None}
+           "faults": [], "faults_error": None, "plan": None, "unreachable": None}
 FAULT = {"id": "fault-1", "title": "jobs of an earlier tab no tab can stop",
          "body": "job_stop: no such job", "affects": ["tab-2"], "status": "open"}
 
@@ -38,13 +38,14 @@ class World:
         self.told: list[list[str]] = []
         self.reports: list[dict] = []
         self.vm_answers = True
+        self.reaches = True
         self.keeper = self.make()
 
     def make(self) -> k.Keeper:
         return k.Keeper(self.paths, lambda: self.now, lambda: self.now, lambda: self.vm, self.run,
                         self.ready,
                         lambda topic, title, message: self.pushes.append((topic, title, message)),
-                        self.tell, lambda: "Push nowhere.\n\n")
+                        self.tell, lambda: "Push nowhere.\n\n", lambda: self.reaches)
 
     def ready(self, refused: str | None) -> tuple[str, str]:
         self.refused.append(refused)
@@ -121,6 +122,18 @@ def test_closed_is_respected_even_when_stale(world: World) -> None:
     for _ in range(30):
         assert world.check(after=k.CHECK_SECONDS)["state"] == "closed"
     assert world.sessions == [] and world.pushes == [] and world.inbox() == []
+
+
+def test_a_vm_alone_without_the_api_is_failing_and_a_pc_without_it_is_waited_out(world: World) -> None:
+    world.launcher("running")
+    world.vm = {**HEALTHY, "unreachable": {"since": T0, "cause": "network"}}
+    world.reaches = False
+    for _ in range(30):
+        assert world.check(after=k.CHECK_SECONDS)["state"] == "held"
+    assert world.sessions == [] and world.pushes == []
+    world.reaches = True
+    assert world.check(after=k.CHECK_SECONDS)["state"] == "failing"
+    assert len(world.sessions) == 1
 
 
 def test_usage_hold_does_nothing(world: World) -> None:

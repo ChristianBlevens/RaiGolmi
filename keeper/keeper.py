@@ -152,6 +152,9 @@ UNREACHED_SECONDS = DAY
 LINE_OUT_COVERS_SECONDS = DAY
 # The longest `claude auth status` takes when Claude Code works at all.
 CLAUDE_STATUS_SECONDS = 60
+# An API the VM cannot reach and the keeper can, this long: raigolmid's own repairs, five minutes
+# apart (raigolmid/reach.py), have had their turns.
+UNREACHABLE_SECONDS = 15 * 60
 # A session may wait on a release build and the upgrade it is installed by; one running past
 # this is stuck, and is ended.
 SESSION_SECONDS = 4 * 3600
@@ -383,6 +386,7 @@ daemon = subprocess.run(["systemctl", "--user", "is-active", "raigolmid"],
 restarts = int(subprocess.run(["systemctl", "--user", "show", "-p", "NRestarts", "--value", "raigolmid"],
                               capture_output=True, text=True, check=True).stdout)
 line_out = state / "line-out.json"
+unreachable = state / "unreachable.json"
 def rows(text):
     for line in text.splitlines():
         try:
@@ -408,6 +412,7 @@ print(json.dumps({
     "daemon": daemon,
     "restarts": restarts,
     "line_out": json.loads(line_out.read_text()) if line_out.exists() else None,
+    "unreachable": json.loads(unreachable.read_text()) if unreachable.exists() else None,
     "faults": json.loads(seen.stdout)["faults"] if seen.returncode == 0 else None,
     "plan": json.loads(seen.stdout)["plan"] if seen.returncode == 0 else None,
     "faults_error": None if seen.returncode == 0 else (seen.stdout + seen.stderr).strip()[-2000:],
@@ -706,6 +711,7 @@ def run_claude(paths: Paths, prompt: str, session_id: str, log: Path,
 UPSTREAM = "ChristianBlevens"
 REPOSITORIES = ("RaiGolmi", "raigolmi-packages")
 GH_SECONDS = 60
+REACH_SECONDS = 15
 # A request that had no answer is asked again: the container's DNS flaps and a retry succeeds.
 GH_ATTEMPTS = 3
 
@@ -832,7 +838,8 @@ class Keeper:
     log, what to call while it runs -> read_outcome's dict and `token`), `ready` (refused token
     -> claude_ready's answer),
     `push` (one ntfy alert), `tell` (`rai keeper <args>` on the VM -> {ok, result or error}), and
-    `targets` (push_targets' words for a session's prompt)."""
+    `targets` (push_targets' words for a session's prompt), and `reaches` (whether the API answers
+    this container, whose way out does not cross the VM)."""
 
     def __init__(self, paths: Paths, clock: Callable[[], float], monotonic: Callable[[], float],
                  probe: Callable[[], dict[str, Any]],
@@ -840,10 +847,11 @@ class Keeper:
                  ready: Callable[[str | None], tuple[str, str]],
                  push: Callable[[str, str, str], None],
                  tell: Callable[[list[str]], dict[str, Any]],
-                 targets: Callable[[], str]) -> None:
+                 targets: Callable[[], str],
+                 reaches: Callable[[], bool]) -> None:
         self.paths, self.clock, self.monotonic, self.probe = paths, clock, monotonic, probe
         self.runner, self.ready, self.push, self.tell = runner, ready, push, tell
-        self.targets = targets
+        self.targets, self.reaches = targets, reaches
         self.state, self.why = "starting", None
         self.incident: dict[str, Any] | None = None
         self.last_incident: dict[str, Any] | None = None
@@ -945,6 +953,16 @@ class Keeper:
                 if fault["id"] not in self.unanswered:
                     self._defer(fault)
             return Seen("held", "the account is on its usage limit")
+        out = vm["unreachable"]
+        if out is not None:
+            minutes = round((now - out["since"]) / 60)
+            if not self.reaches():
+                return Seen("held", f"neither the VM nor the keeper has reached the API for {minutes} "
+                                    "minutes: this PC has no network, or the API is down")
+            if now - out["since"] > UNREACHABLE_SECONDS:
+                return Seen("failing", f"the VM has not reached the API for {minutes} minutes and the "
+                                       "keeper beside it does, so what is stuck is the VM or its QEMU, "
+                                       "which a restart replaces", evidence, act_now=True)
         last = vm["last_event"]
         if vm["run_working"] and last is not None and last["age_s"] > EVENTS_SILENT_SECONDS:
             return Seen("failing", f"a run is in progress and raigolmid has written no event for "
@@ -1279,6 +1297,18 @@ class Keeper:
             "unanswered": self.unanswered})
 
 
+def reaches_api() -> bool:
+    """Any answer but a 5xx is the API reached, as `raigolmid/reach.py` reads it."""
+    conn = http.client.HTTPSConnection("api.anthropic.com", timeout=REACH_SECONDS)
+    try:
+        conn.request("HEAD", "/")
+        return conn.getresponse().status < 500
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
 def loop(paths: Paths) -> int:
     """Checks every CHECK_SECONDS for as long as the container runs. A check that raises is
     logged with its traceback and the next one runs: under `restart: unless-stopped` a raise
@@ -1294,7 +1324,8 @@ def loop(paths: Paths) -> int:
                 keeper = Keeper(paths, time.time, time.monotonic, lambda: probe_vm(paths),
                                 lambda prompt, sid, log, beat: run_claude(paths, prompt, sid, log, beat),
                                 lambda refused: claude_ready(paths, refused), push_ntfy,
-                                lambda args: rai_keeper(paths, args), lambda: push_targets(gh))
+                                lambda args: rai_keeper(paths, args), lambda: push_targets(gh),
+                                reaches_api)
             keeper.check()
         except Exception:
             logger.exception("the check failed; the next is in %d s", CHECK_SECONDS)

@@ -110,6 +110,7 @@ def tab_status(session: Session, questions: Questions, channels: Channels,
                    if own_copy is not None and key == str(own_copy)},
         # The one account every tab spends: how widely to work (`limits.plan_view`).
         "plan": full["plan"],
+        "unreachable": full["unreachable"],
     }
     if gone is not None:
         out["body_note"] = (f"your body '{gone}' is no longer defined: its directory no longer "

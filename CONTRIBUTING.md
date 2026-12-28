@@ -28,6 +28,7 @@ through a socket the daemon serves them.
 | `claude_login.py`, `remotecontrol.py` | The claude.ai sign-in and its renewal, and every tab on Remote Control while it is set |
 | `intent.py`, `reconcile.py` | What should be running, kept on disk, and bringing the machine back to it |
 | `hostimages.py`, `hostsurfaces.py`, `settings.py` | The host's own images and surfaces, and your `settings.toml` |
+| `reach.py` | Whether the API can be reached, what is wrong when it cannot, and what is repaired |
 | `lineout.py`, `machinecopy.py` | The phone alerts, and `rai export` / `rai import` |
 | `janitor.py`, `coordinator.py`, `questions.py`, `judge.py` | The janitor tab that repairs the machine, the machine tab managing others, and the questions agents ask you |
 | `catalog.py`, `registry.py`, `layerfiles.py` | Sharing layers through [raigolmi-registry](https://github.com/ChristianBlevens/raigolmi-registry) |
@@ -36,7 +37,7 @@ through a socket the daemon serves them.
 | `agents/` | The agent image (`claude/`) and the layer-writing guide every tab reads (`guide/`) |
 | `host/` | The host image (`Containerfile`), its firewall, units and CI build |
 | `faults.py` | Bugs in RaiGolmi the machine tab hands the keeper outside the VM, and the keeper's answers |
-| `windows/` | The Windows app: a .NET 8 launcher that runs QEMU and draws its display; its per-machine state (settings, keys, `disk.txt` naming the disk it boots, `release.txt` and `channel.txt` for the release) goes in `state/`, never committed |
+| `windows/` | The Windows app: a .NET 8 launcher that runs QEMU, draws its display and watches the PC's network (`Network.cs`); its per-machine state (settings, keys, `disk.txt` naming the disk it boots, `release.txt` and `channel.txt` for the release) goes in `state/`, never committed |
 | `keeper/` | The keeper: a Claude Code agent in Docker Desktop beside the VM that repairs what the machine cannot (`keeper.py` its loop, `KEEPER.md` its brief) |
 | `*.ps1`, `*.bat` | Installing (`setup`), building (`build*`) and upgrading on Windows |
 
