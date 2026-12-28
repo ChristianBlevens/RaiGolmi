@@ -20,6 +20,7 @@ import socket
 import socketserver
 import subprocess
 import threading
+import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +34,7 @@ from .catalog import CatalogError
 from .history import History, HistoryError
 from .messages import MessageError
 from .docwrite import DocumentError
-from .faults import Faults
+from .faults import KEEPER, MACHINE, NOTES_SHOWN, Faults
 from .library import Library
 from .questions import PERMISSIONS_ABSENT, QuestionError, Questions, parse_permissions
 from .registry import RegistryError
@@ -115,6 +116,12 @@ def build_methods(session: Session, events: EventLog, questions: Questions,
         "keeper_seen": lambda busy_seconds=0: faults.seen(busy_seconds),
         "keeper_take": lambda id, busy_seconds=0: faults.take(id, busy_seconds),
         "keeper_answer": lambda id, verdict, words="": faults.answer(id, verdict, words),
+        # Its account of itself, and the notes it and the machine tab leave on a fault.
+        "keeper_report": lambda report: faults.report_state(report),
+        "keeper_note": lambda id, text: faults.note(id, KEEPER, text),
+        "keeper_notes": lambda id, read=0: faults.read(id, MACHINE, read),
+        # The machine tab's `keeper`, for the user's terminal: read, and no look of the keeper's.
+        "keeper_status": lambda id=None, notes=NOTES_SHOWN: faults.view(time.time(), id, notes),
         # The launcher's, before the keeper's upgrade restarts the machine (`jobs.py`).
         "keeper_restarting": lambda cause: session.jobs.restarting(cause),
         "version": lambda: {"protocol": PROTOCOL_VERSION, "epoch": session.epoch},

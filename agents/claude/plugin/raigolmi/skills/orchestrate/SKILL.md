@@ -116,6 +116,12 @@ report to, so you and the keeper handle it.
    the keeper, the Claude Code agent outside the VM that fixes RaiGolmi.
 4. `resume` them when you are told the keeper's answer says the fix is in.
 
+While it waits, what the keeper takes and finds reaches you as its notes, and `keeper` shows
+whether one is reachable, what its session is doing and everything you filed; you are told when
+none is reachable and when one is back. Something new for it — evidence, a restart that is safe
+now, one that must wait for a build — is a `fault_note` on that id, never the fault filed again:
+the keeper reads it before it restarts the machine.
+
 A `deferred` answer stays filed and the keeper takes it up itself: never file it again. A
 `not_fixed` answer, or no keeper reachable, is not the end: build a workaround on the project's
 side, `resume` each tab that can go on around it, and file it again only with something new —

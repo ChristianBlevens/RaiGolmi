@@ -566,6 +566,22 @@ def build_server(client: ApiClient):
     def request_feature(title: str, body: str) -> dict[str, Any]:
         return call("request_feature", title=title, body=body)
 
+    @tool(server, description="Machine tab only: the keeper, read-only: whether it is reachable "
+                             "and when it last looked, what it says of itself (its state, the "
+                             "release it believes runs, the session it is in), and every fault "
+                             "and feature you filed with its status and answer. With `id`, that "
+                             "one with its last `notes` notes and the last its session said.")
+    def keeper(id: str | None = None, notes: Count = 20) -> dict[str, Any]:
+        return call("keeper", id=id, notes=notes)
+
+    @tool(server, description="Machine tab only: a note to the keeper on a fault or feature you "
+                             "filed that it has not answered — new evidence, or when a restart "
+                             "is safe or must wait. Its session reads it between steps and "
+                             "before it restarts the machine; the work is not started over, as "
+                             "filing again would.")
+    def fault_note(id: str, text: Words) -> dict[str, Any]:
+        return call("fault_note", id=id, text=text)
+
     @tool(server, description="Declare your commits against your project's principles doc "
                              "(`[principles] doc` in its body.toml), as the end of your turn "
                              "asks once HEAD has moved. `commits` is a list of {commit, for, "

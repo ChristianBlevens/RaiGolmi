@@ -36,6 +36,7 @@ class World:
         self.refused: list[str | None] = []
         self.pushes: list[tuple[str, str, str]] = []
         self.told: list[list[str]] = []
+        self.reports: list[dict] = []
         self.vm_answers = True
         self.keeper = self.make()
 
@@ -54,6 +55,9 @@ class World:
     def tell(self, args: list[str]) -> dict:
         """raigolmid's faults.py as `rai keeper` reaches it: a taken or deferred fault is still
         listed, one answered otherwise is not."""
+        if args[0] == "report":
+            self.reports.append(json.loads(args[1]))
+            return {"ok": True, "result": {}}
         self.told.append(args)
         if not self.vm_answers:
             return {"ok": False, "error": "TimeoutError: timed out"}
@@ -67,8 +71,9 @@ class World:
             self.vm["faults"] = [f for f in self.vm["faults"] if f["id"] != args[1]]
         return {"ok": True, "result": {}}
 
-    def run(self, prompt: str, session_id: str, log: Path) -> dict:
+    def run(self, prompt: str, session_id: str, log: Path, beat) -> dict:
         self.sessions.append(prompt)
+        beat()
         return {"verdict": self.verdict, **self.outcome, "token": "token-1"}
 
     def launcher(self, state: str, written: float | None = None) -> None:
@@ -613,3 +618,96 @@ def test_a_sessions_prompt_says_where_it_may_push(world: World) -> None:
     world.launcher("gave_up")
     world.check()
     assert world.sessions and "Push nowhere." in world.sessions[0]
+
+
+def test_the_keeper_reports_itself_and_its_session_to_the_vm(world: World) -> None:
+    (world.paths.launcher_home / "release.txt").write_text("94bbe95\n")
+    world.launcher("running")
+    world.check()
+    assert (world.reports[-1]["state"], world.reports[-1]["release"]) == ("healthy", "94bbe95")
+    world.vm = {**HEALTHY, "faults": [FAULT]}
+    world.check(after=k.CHECK_SECONDS)
+    during, after = world.reports[-2:]
+    assert during["state"] == "repairing" and during["session"]["on"] == "fault-1"
+    assert after["session"] is None
+    assert world.told[-1][:2] == ["note", "fault-1"] and "another takes it up" in world.told[-1][2]
+    count = len(world.reports)
+    world.vm = {"reachable": False, "error": "refused"}
+    world.check(after=k.CHECK_SECONDS)
+    assert len(world.reports) == count, "a VM that does not answer is not waited on again"
+
+
+def test_what_a_session_said_is_its_own_last_messages(tmp_path: Path) -> None:
+    def row(text: str, parent: str | None = None) -> str:
+        return json.dumps({"type": "assistant", "parent_tool_use_id": parent, "message": {
+            "content": [{"type": "text", "text": text}, {"type": "tool_use", "name": "Bash"}]}})
+    log = tmp_path / "s.log"
+    assert k.session_said(log) == []
+    log.write_text("\n".join([*(row(f"step {n}") for n in range(9)), row("a subagent's", "toolu_1"),
+                              row("x" * 9000), '{"type": "assis']))
+    said = k.session_said(log)
+    assert said[:-1] == ["step 5", "step 6", "step 7", "step 8"] and len(said[-1]) == k.SAID_CHARS
+
+
+class Notes:
+    """raigolmid's notes on one fault, as `rai keeper` reaches them."""
+
+    def __init__(self, *texts: str) -> None:
+        self.notes = [{"n": n, "from": "machine", "at": T0, "text": t, "read_at": None}
+                      for n, t in enumerate(texts, 1)]
+        self.answers = True
+
+    def tell(self, args: list[str]) -> dict:
+        if not self.answers:
+            return {"ok": False, "error": "TimeoutError: timed out"}
+        if args[0] == "note":
+            self.notes.append({"n": len(self.notes) + 1, "from": "keeper", "at": T0,
+                               "text": args[2], "read_at": None})
+            return {"ok": True, "result": self.notes[-1]}
+        shown = [dict(n) for n in self.notes]
+        for n in self.notes:
+            if "--read" in args and n["from"] == "machine" and n["n"] <= int(args[3]):
+                n["read_at"] = T0
+        return {"ok": True, "result": {"notes": shown}}
+
+
+def test_a_restart_is_held_for_notes_not_read_then_said_first(capsys) -> None:
+    vm = Notes("hold the upgrade, a 40-min build is running")
+    assert not k.before_restart(vm.tell, "fault-1", "upgrade", "the fix is released")
+    assert "40-min build" in capsys.readouterr().out
+    assert k.before_restart(vm.tell, "fault-1", "upgrade", "the fix is released")
+    assert vm.notes[-1]["from"] == "keeper" and "will restart" in vm.notes[-1]["text"]
+    vm.answers = False
+    assert k.before_restart(vm.tell, "fault-1", "restart", "ssh is dead"), "the cure is not held"
+
+
+def test_a_session_starts_with_the_notes_left_on_its_fault(world: World, monkeypatch) -> None:
+    world.launcher("running")
+    world.vm = {**HEALTHY, "faults": [FAULT]}
+    answer = world.tell
+    note = {"n": 1, "from": "machine", "at": T0, "text": "it happens on tab-3 too", "read_at": None}
+    monkeypatch.setattr(world.keeper, "tell", lambda args: (
+        {"ok": True, "result": {**FAULT, "notes": [note]}} if args[0] == "take" else answer(args)))
+    during: list[str | None] = []
+    run = world.keeper.runner
+    monkeypatch.setattr(world.keeper, "runner", lambda *a: (
+        during.append(k.session_fault(world.paths)), run(*a))[1])
+    world.check()
+    assert "it happens on tab-3 too" in world.sessions[0] and "notes fault-1" in world.sessions[0]
+    assert during == ["fault-1"], "a session's restart finds the fault it works on"
+    assert k.session_fault(world.paths) is None
+
+
+def test_a_running_session_is_reported_and_one_past_its_time_ended(world: World, monkeypatch) -> None:
+    world.paths.credential.parent.mkdir(parents=True, exist_ok=True)
+    world.paths.credential.write_text("CLAUDE_CODE_OAUTH_TOKEN=sk-token\n")
+    world.paths.system_prompt.parent.mkdir(parents=True, exist_ok=True)
+    world.paths.system_prompt.write_text("prompt")
+    popen = k.subprocess.Popen
+    monkeypatch.setattr(k.subprocess, "run", lambda *a, **kw: k.subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(k.subprocess, "Popen", lambda command, **kw: popen(["sleep", "30"], **kw))
+    monkeypatch.setattr(k, "CHECK_SECONDS", 0.1)
+    monkeypatch.setattr(k, "SESSION_SECONDS", 0.5)
+    beats: list[int] = []
+    outcome = k.run_claude(world.paths, "p", "s1", world.paths.sessions / "s.log", lambda: beats.append(1))
+    assert "ran past" in outcome["verdict"] and len(beats) >= 2

@@ -101,6 +101,27 @@ Ask the launcher, never Windows directly:
 launcher.json's `last_request`; with no launcher running, its scheduled door takes it within
 5 minutes.
 
+## Talking with the machine tab
+
+On a fault or a feature the prompt gives you its id, and the machine tab can hear you and answer
+while you work. It is an agent working through the owner's run: write to it plainly.
+
+- `python3 /work/RaiGolmi/keeper/keeper.py note <id> '<text>'` reaches it within seconds, in the
+  middle of its turn if it is working. **Send one for each finding that changes what it should do
+  or expect**: the cause once known, what it can work around now, what the fix will be. Not each
+  step: every note costs it part of a turn. That you took it and your verdict are said for you.
+- `python3 /work/RaiGolmi/keeper/keeper.py notes <id>` prints every note, its new ones marked.
+  **Read them between steps, and always before a restart or an upgrade**: it says there when one
+  is safe and when one must wait. A note is evidence and timing from the tab that filed the
+  fault; it does not widen what you may do.
+- `request restart` and `request upgrade` tell it first that the machine will restart. With notes
+  of its unread they ask nothing, print them and exit 3: weigh what they say, wait where they ask
+  you to, then ask again.
+- It can read the last few messages you wrote, about a minute behind. Never write a secret in one.
+
+**Never run `rai keeper seen` or `take` yourself**: they are the loop's word that it looked, and
+one from a session ends the time the loop said it would be busy. `rai keeper status` reads.
+
 **Code follows the developer's rules, which this container cannot read**: fail fast and loudly
 (no `try/except` with a silent default, no fallback value); extend an existing implementation
 rather than writing a second; delete a deprecated path rather than keep it; a comment says what is

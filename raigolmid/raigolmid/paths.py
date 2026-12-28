@@ -131,8 +131,8 @@ class Paths:
 
     @property
     def keeper(self) -> Path:
-        """When the keeper outside the VM last looked, and how long it said it would be away
-        (`faults.py`)."""
+        """When the keeper outside the VM last looked, how long it said it would be away, and its
+        own report of itself (`faults.py`)."""
         return self.state / "keeper.json"
 
     @property

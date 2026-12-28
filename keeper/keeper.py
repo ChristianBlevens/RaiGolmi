@@ -41,6 +41,13 @@ system prompt) with the evidence it gathered. The rules:
   Claude Code cannot run. The answer ends the incident; one the VM did not take is sent again at
   each check until it is. A fault never alerts the person near the machine: the run goes on
   around it, so the answer is the machine tab's alone;
+- the machine tab sees the keeper as it works: each check that reaches the VM ends by sending the
+  keeper's own report there (`rai keeper report`: its state, keeper.py, release), and a session is
+  reported every `CHECK_SECONDS` with the last it said (`session_said`). On a fault the two leave
+  each other notes: a session sends its own with `keeper.py note` and reads the machine tab's with
+  `keeper.py notes`; its request to restart or upgrade the machine is held once for notes it has
+  not read, and otherwise said to the machine tab first (`before_restart`). None of it decides
+  anything here: a VM that does not take a report or a note is logged, and the work goes on;
 - a session is paced as every tab is (`pace`, from the plan raigolmid's `limits.plan_view`
   reads): a window on course past its allowance has it work narrower, never wait. Only the
   account's usage limit holds a fault, as it holds every agent: it is answered `deferred`, so it
@@ -74,6 +81,8 @@ The loop's log goes to keeper/outbox/keeper.log as well as stderr.
     python3 keeper.py                         the loop (the container's entrypoint)
     python3 keeper.py vm '<command>' [secs]   one command on the VM, with the keeper's key
     python3 keeper.py request <start|restart|upgrade> '<why>'   a request to the launcher
+    python3 keeper.py note <fault> '<text>'   a note to the machine tab on the fault worked on
+    python3 keeper.py notes <fault>           every note on it, the machine tab's new ones marked
 """
 from __future__ import annotations
 
@@ -154,6 +163,15 @@ SSH_SECONDS = 30
 # Code brought to its newest before each session, so a new Opus reaches the keeper by itself.
 MODEL = "opus"
 UPDATE_SECONDS = 300
+# How much of a session the machine tab is shown: its last messages, each cut, from the end of its
+# log, which grows by megabytes. Together under what raigolmid takes (faults.py REPORT_CHARS).
+SAID_MESSAGES = 5
+SAID_CHARS = 1500
+SAID_BYTES = 1 << 19
+# The longest note raigolmid takes (faults.py NOTE_CHARS).
+NOTE_CHARS = 4000
+# `request`'s exit when it is held for notes the session has not read.
+HELD_FOR_NOTES = 3
 # What a session's verdict line starts with (KEEPER.md).
 VERDICT = "KEEPER:"
 FIXED = "KEEPER: fixed"
@@ -225,6 +243,11 @@ class Paths:
     @property
     def settings(self) -> Path:
         return self.launcher_home / "settings.ini"
+
+    @property
+    def release(self) -> Path:
+        """The commit the machine's disk was last set up from, as setup.ps1 records it."""
+        return self.launcher_home / "release.txt"
 
 
 @dataclass(frozen=True)
@@ -482,6 +505,61 @@ def rai_keeper(paths: Paths, args: list[str]) -> dict[str, Any]:
         return {"ok": False, "error": f"it printed no JSON: {out.strip()[-2000:]}"}
 
 
+def fetch_notes(tell: Callable[[list[str]], dict[str, Any]],
+                fault_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    """(every note on the fault, the machine tab's unread among them, None), or no notes and why
+    they could not be read. Marked read only once they are here, so none is lost on the way."""
+    got = tell(["notes", fault_id])
+    if not got["ok"]:
+        return [], [], got["error"]
+    notes = got["result"]["notes"]
+    new = [n for n in notes if n["from"] == "machine" and n["read_at"] is None]
+    if new:
+        marked = tell(["notes", fault_id, "--read", str(new[-1]["n"])])
+        if not marked["ok"]:
+            logger.warning("the notes on %s are not marked read: %s", fault_id, marked["error"])
+    return notes, new, None
+
+
+def print_notes(notes: list[dict[str, Any]], new: list[dict[str, Any]]) -> None:
+    unread = {n["n"] for n in new}
+    for n in notes:
+        mark = " NEW" if n["n"] in unread else ""
+        print(f"[{n['n']}] {iso(n['at'])} from the {n['from']}{' tab' if n['from'] == 'machine' else ''}"
+              f"{mark}: {n['text']}")
+
+
+def session_fault(paths: Paths) -> str | None:
+    """The fault the running session works on, from keeper.json; None outside a session, or in one
+    repairing the machine itself."""
+    if not paths.keeper_json.exists():
+        return None
+    kept = json.loads(paths.keeper_json.read_text(encoding="utf-8"))
+    if kept["state"] != "repairing" or kept["incident"] is None or kept["incident"]["fault"] is None:
+        return None
+    return kept["incident"]["fault"]["id"]
+
+
+def before_restart(tell: Callable[[list[str]], dict[str, Any]], fault_id: str, request: str,
+                   why: str) -> bool:
+    """Whether a session's restart or upgrade may be asked for now: not while the machine tab has
+    said something on the fault the session has not read, which is printed; otherwise the machine
+    tab is told first. A VM that does not answer holds nothing back: restarting it is the cure."""
+    notes, new, error = fetch_notes(tell, fault_id)
+    if new:
+        print_notes(new, new)
+        print(f"Not asked: the machine tab's notes above were unread. Ask to {request} again if it "
+              "still holds.")
+        return False
+    if error is None:
+        words = f"About to {request} the machine, which will restart: {why}"[:NOTE_CHARS]
+        told = tell(["note", fault_id, words])
+        error = None if told["ok"] else told["error"]
+    if error is not None:
+        logger.warning("the machine tab was not told of the %s: %s", request, error)
+    return True
+
+
 # --- Claude Code ----------------------------------------------------------------------------
 
 def fingerprint(token: str) -> str:
@@ -554,11 +632,36 @@ def read_outcome(log: Path) -> dict[str, Any]:
     return {**outcome, "verdict": verdicts[-1] if verdicts else "KEEPER: not fixed: the session gave no verdict"}
 
 
-def run_claude(paths: Paths, prompt: str, session_id: str, log: Path) -> dict[str, Any]:
+def session_said(log: Path) -> list[str]:
+    """The last messages a session wrote, from its stream-json log as it stands; not its
+    subagents', nor what its tools answered."""
+    if not log.exists():
+        return []
+    with log.open("rb") as fh:
+        start = max(0, log.stat().st_size - SAID_BYTES)
+        fh.seek(start)
+        lines = fh.read().decode("utf-8", errors="replace").splitlines()
+    said = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue          # the line the read began or ended within, or Claude Code's stderr
+        if not isinstance(row, dict) or row.get("type") != "assistant" or row.get("parent_tool_use_id"):
+            continue
+        text = "\n".join(part["text"] for part in row["message"]["content"]
+                         if part["type"] == "text").strip()
+        if text:
+            said.append(text[:SAID_CHARS])
+    return said[-SAID_MESSAGES:]
+
+
+def run_claude(paths: Paths, prompt: str, session_id: str, log: Path,
+               beat: Callable[[], None]) -> dict[str, Any]:
     """One headless session on `MODEL` with every permission, as the keeper's container is the sandbox
     (IS_SANDBOX). Its stream-json transcript is the log; the conversation itself is kept by
-    Claude Code under /root, so `claude --resume <session_id>` reopens it. `token` names the
-    sign-in it ran with."""
+    Claude Code under /root, so `claude --resume <session_id>` reopens it. `beat` is called as it
+    starts and every CHECK_SECONDS while it runs. `token` names the sign-in it ran with."""
     update = subprocess.run(["claude", "update"], capture_output=True, text=True,
                             timeout=UPDATE_SECONDS)
     if update.returncode != 0:
@@ -573,9 +676,14 @@ def run_claude(paths: Paths, prompt: str, session_id: str, log: Path) -> dict[st
     with log.open("w", encoding="utf-8") as fh:
         process = subprocess.Popen(command, cwd=paths.work, stdout=fh, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, env=env, start_new_session=True)
-        try:
-            process.wait(timeout=SESSION_SECONDS)
-        except subprocess.TimeoutExpired:
+        ends = time.monotonic() + SESSION_SECONDS
+        while process.poll() is None and time.monotonic() < ends:
+            beat()
+            try:
+                process.wait(timeout=CHECK_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass          # still working
+        if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=60)
@@ -717,13 +825,14 @@ class Keeper:
     """The decision loop. Everything that reaches outside it is handed in, so a test runs it
     against doubles: `clock` (epoch seconds), `monotonic` (the keeper's own clock, for how long
     something stayed the same), `probe` (the VM), `runner` (one Claude Code session: prompt, id,
-    log -> read_outcome's dict and `token`), `ready` (refused token -> claude_ready's answer),
+    log, what to call while it runs -> read_outcome's dict and `token`), `ready` (refused token
+    -> claude_ready's answer),
     `push` (one ntfy alert), `tell` (`rai keeper <args>` on the VM -> {ok, result or error}), and
     `targets` (push_targets' words for a session's prompt)."""
 
     def __init__(self, paths: Paths, clock: Callable[[], float], monotonic: Callable[[], float],
                  probe: Callable[[], dict[str, Any]],
-                 runner: Callable[[str, str, Path], dict[str, Any]],
+                 runner: Callable[[str, str, Path, Callable[[], None]], dict[str, Any]],
                  ready: Callable[[str | None], tuple[str, str]],
                  push: Callable[[str, str, str], None],
                  tell: Callable[[list[str]], dict[str, Any]],
@@ -747,6 +856,9 @@ class Keeper:
         self.launcher_at: tuple[str, float] | None = None
         # (monotonic, raigolmid's NRestarts) of the probes within DAEMON_RESTART_WINDOW.
         self.daemon_restarts: list[tuple[float, int]] = []
+        # Whether this check's probe found raigolmid answering, and why it last took no report.
+        self.vm_answers = False
+        self.report_refused: str | None = None
         # Answers to faults the VM has not yet taken: fault id -> {verdict, words}.
         self.unanswered: dict[str, dict[str, str]] = {}
         if paths.keeper_json.exists():
@@ -821,6 +933,7 @@ class Keeper:
         if vm["faults_error"] is not None:
             return Seen("failing", f"raigolmid did not answer `rai keeper seen` ({vm['faults_error']})",
                         evidence)
+        self.vm_answers = True
         if vm["held"]:
             # Every agent waits the usage limit out, the keeper too; a fault waiting is told
             # why, so nobody files it again, and is taken up once the limit lifts.
@@ -859,6 +972,7 @@ class Keeper:
     # --- acting ---------------------------------------------------------------------------
     def check(self) -> None:
         now = self.clock()
+        self.vm_answers = False
         if self.unanswered:
             self._send_answers()
         seen = self.observe(now)
@@ -874,6 +988,26 @@ class Keeper:
             self.state = "building" if seen.kind == "building" else "failing"
             self._fail(seen, now)
         self.report(now)
+        if self.vm_answers:
+            self._tell_state(None)
+
+    def _tell_state(self, session: dict[str, Any] | None) -> None:
+        """The keeper's report to raigolmid, for the machine tab to read. One not taken is logged
+        when the reason changes, not at every check: a VM on an older release takes none."""
+        release = (self.paths.release.read_text(encoding="utf-8").strip()
+                   if self.paths.release.exists() else None)
+        told = self.tell(["report", json.dumps({
+            "state": self.state, "why": self.why, "source": SOURCE, "release": release,
+            "session": session}, ensure_ascii=False)])
+        refused = None if told["ok"] else told["error"]
+        if refused is not None and refused != self.report_refused:
+            logger.warning("the VM did not take the keeper's report: %s", refused)
+        self.report_refused = refused
+
+    def _note(self, fault_id: str, text: str) -> None:
+        told = self.tell(["note", fault_id, text[:NOTE_CHARS]])
+        if not told["ok"]:
+            logger.warning("a note on %s did not reach the VM: %s", fault_id, told["error"])
 
     def _close(self, now: float) -> None:
         if self.incident is None:
@@ -967,10 +1101,25 @@ class Keeper:
                            told["error"])
             if fault is not None:
                 return
-        self.state = "repairing"
+        if fault is not None:
+            # As it stands now, a second session's too; an older raigolmid keeps no notes.
+            fault["notes"] = told["result"].get("notes", [])
+        before, self.state = self.state, "repairing"
         self.report(now)
         logger.info("session %s on: %s (log %s)", session_id, incident["reason"], log)
-        outcome = self.runner(self.prompt(incident, session_id, notes), session_id, log)
+
+        def beat() -> None:
+            try:
+                self._tell_state({"id": session_id, "on": fault["id"] if fault else None,
+                                  "reason": incident["reason"], "started": iso(now),
+                                  "said": session_said(log)})
+            except Exception:
+                # Raised here it would leave the session running with nobody waiting on it.
+                logger.exception("the session was not reported to the VM")
+
+        outcome = self.runner(self.prompt(incident, session_id, notes), session_id, log, beat)
+        # Between sessions, which is when the launcher may recreate the container (`Outdated`).
+        self.state = before
         ended = self.clock()
         counts = outcome["unreached"] is None and not outcome["signed_out"]
         incident["sessions"].append({
@@ -1001,6 +1150,10 @@ class Keeper:
                      .removeprefix("not fixed:").strip() or outcome["verdict"])
             self._answer(fault["id"], "fixed" if fixed else "not_fixed", "" if fixed else words,
                          ended)
+        else:
+            self._note(fault["id"], f"session {session_id} ended without finishing it; another "
+                       f"takes it up in about {FAILING_SECONDS // 60} minutes. "
+                       f"{outcome['verdict']}")
 
     def _defer(self, fault: dict[str, Any]) -> None:
         """A fault waiting out the account's usage limit stays filed, and the machine tab is
@@ -1034,6 +1187,16 @@ class Keeper:
                 logger.warning("fault %s's answer did not reach the VM; sent again next check: %s",
                                fault_id, told["error"])
 
+    @staticmethod
+    def _notes_words(fault: dict[str, Any]) -> str:
+        """The machine tab's notes a session starts with, and how the two go on talking."""
+        waiting = "".join(f"\n- {n['text']}" for n in fault.get("notes", []))
+        command = f"python3 /work/RaiGolmi/keeper/keeper.py notes {fault['id']}"
+        return ((f"The machine tab's notes on it since it was filed:{waiting}\n" if waiting else "")
+                + f"Read the machine tab's notes with `{command}`, and send it yours with "
+                f"`keeper.py note {fault['id']} '<text>'` (KEEPER.md § Talking with the machine "
+                "tab).\n\n")
+
     def prompt(self, incident: dict[str, Any], session_id: str, notes: Path) -> str:
         earlier = "".join(f"\n- session {s['id']} ({s['started']}): {s['verdict']}; its log is "
                           f"{s['log']}, its notes {s['notes']}" for s in incident["sessions"])
@@ -1048,6 +1211,7 @@ class Keeper:
                 "machine; `not fixed: <words>` says why it was not built.\n\n"
                 + pace(((incident["evidence"] or {}).get("vm") or {}).get("plan"))
                 + self.targets()
+                + self._notes_words(feature)
                 + (f"Earlier keeper sessions on this feature did not finish it:{earlier}\n"
                    "Read their logs and notes before acting.\n\n" if earlier else "")
                 + f"You are session {session_id}. Write what you find and do into {notes}. "
@@ -1068,7 +1232,7 @@ class Keeper:
             + (f"The machine tab paused the tabs this fault affects "
                f"({', '.join(incident['fault']['affects']) or 'none named'}) until it is "
                "answered: your verdict line is its answer, and `fixed` resumes them.\n\n"
-               if incident["fault"] else "")
+               + self._notes_words(incident["fault"]) if incident["fault"] else "")
             + f"You are session {session_id}. Write what you find and do into {notes}. "
             f"Get the machine running again, then find the root cause. End with the verdict line.")
 
@@ -1124,7 +1288,7 @@ def loop(paths: Paths) -> int:
                 ensure_key(paths)
                 paths.inbox.mkdir(parents=True, exist_ok=True)
                 keeper = Keeper(paths, time.time, time.monotonic, lambda: probe_vm(paths),
-                                lambda prompt, sid, log: run_claude(paths, prompt, sid, log),
+                                lambda prompt, sid, log, beat: run_claude(paths, prompt, sid, log, beat),
                                 lambda refused: claude_ready(paths, refused), push_ntfy,
                                 lambda args: rai_keeper(paths, args), lambda: push_targets(gh))
             keeper.check()
@@ -1162,11 +1326,29 @@ def main(argv: list[str]) -> int:
         sys.stdout.write(out)
         sys.stderr.write(err)
         return status
+    def tell(said: list[str]) -> dict[str, Any]:
+        return rai_keeper(paths, said)
+    if verb == "note":
+        told = tell(["note", args[0], args[1]])
+        print("sent" if told["ok"] else f"not sent: {told['error']}")
+        return 0 if told["ok"] else 1
+    if verb == "notes":
+        notes, new, error = fetch_notes(tell, args[0])
+        if error is not None:
+            print(f"not read: {error}")
+            return 1
+        print_notes(notes, new)
+        print(f"{len(notes)} notes, {len(new)} of the machine tab's new")
+        return 0
     if verb == "request":
+        fault_id = session_fault(paths) if args[0] in ("restart", "upgrade") else None
+        if fault_id is not None and not before_restart(tell, fault_id, args[0], args[1]):
+            return HELD_FOR_NOTES
         write_request(paths, args[0], args[1], time.time())
         return 0
-    raise SystemExit(f"unknown verb {verb!r}: none, `vm '<command>' [secs]`, or "
-                     "`request <start|restart|upgrade> '<why>'`")
+    raise SystemExit(f"unknown verb {verb!r}: none, `vm '<command>' [secs]`, "
+                     "`request <start|restart|upgrade> '<why>'`, `note <fault> '<text>'`, or "
+                     "`notes <fault>`")
 
 
 if __name__ == "__main__":

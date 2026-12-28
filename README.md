@@ -489,7 +489,9 @@ copies the machine's own agent credential each time it looks, and keeps the last
 the machine does not answer. The keeper's key is let into the machine from its next start. What it did is in `keeper\outbox\` (`keeper.json`, its log `keeper.log`, and
 each repair's log and notes in `sessions\`); it can change a setting in `state\settings.ini` and
 restart the window to apply it. A repair is reopened in its terminal with the `resume` command
-`keeper.json` records for it.
+`keeper.json` records for it. Inside the machine, `rai keeper status` says when the keeper last
+looked, what it is doing and everything filed for it; the machine tab reads the same, is told when
+no keeper is reachable, and trades notes with it while it works.
 
 ### Files and clipboard on Windows
 

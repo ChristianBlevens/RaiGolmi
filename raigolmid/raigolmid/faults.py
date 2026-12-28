@@ -22,14 +22,24 @@ machine tab, or to whichever machine tab opens next when none is open; one hande
 carried to its successor by the channel.
 
 A keeper is reachable while it looked within `SEEN_SECONDS`, or is in a session it said may last
-longer (`busy_seconds`), since its loop does not look while a session runs. `report_fault` says
+longer (`busy_seconds`), since its loop does not look while a session runs. One that reports from
+its session (`report`, about once a minute) is reachable only while it does, so a keeper that dies
+in one is missed in minutes. `report_fault` says
 when none is; and a fault still waiting when its keeper stops being reachable is said to the
 machine tab once (`stranded`), since the tabs it paused for it would otherwise wait on an answer
-nobody gives. Nobody is there to report to while a run goes on: what the keeper cannot fix the
-machine tab works around.
+nobody gives. The keeper being gone is itself said once, fault or no fault, and so is its coming
+back (`liveness`); a daemon just started gives it `SEEN_SECONDS` to look first (`gone`). Nobody
+is there to report to while a run goes on: what the keeper cannot fix the machine tab works around.
+
+What the two say to each other while a fault waits is its `notes`, in order, each `from` the
+keeper or the machine and `read_at` when the other had it. The keeper's (`rai keeper note`) are
+`fault.noted`, which the coordinator delivers to the machine tab; the machine tab's (`fault_note`)
+wait for the keeper, which fetches them with `rai keeper notes` and says which it has read, so a
+reply lost on the way is fetched again. `view` is all of it for the machine tab, read-only.
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -50,6 +60,14 @@ logger = logging.getLogger(__name__)
 SEEN_SECONDS = 5 * 60
 WAITING = ("open", "taken", "deferred")
 VERDICTS = ("fixed", "not_fixed", "deferred")
+KEEPER, MACHINE = "keeper", "machine"
+# A note is a finding or a word on timing. A longer one belongs in the keeper's notes file or a
+# fault's body, and would crowd a turn it is handed into (`channel.MIDTURN_CHARS`).
+NOTE_CHARS = 4000
+# The keeper's report is kept whole and shown in one tool answer.
+REPORT_CHARS = 20_000
+# How many of a fault's latest notes `view` shows by default.
+NOTES_SHOWN = 20
 
 # Every Faults reads and writes the same files; one daemon process holds them.
 _lock = threading.Lock()
@@ -69,6 +87,8 @@ class Faults:
             raise SessionError(f"no fault {id!r}")
         # A record with no kind was filed by `report_fault` on a daemon that knew no other.
         fault.setdefault("kind", "fault")
+        # Nor has one filed on a daemon that kept no notes any.
+        fault.setdefault("notes", [])
         return fault
 
     def all(self) -> list[dict[str, Any]]:
@@ -100,7 +120,8 @@ class Faults:
                        f"{uuid.uuid4().hex[:6]}", "kind": kind,
                  "title": title.strip(), "body": body.strip(), "affects": list(affects),
                  "reported_by": tab, "reported_at": now, "status": "open", "taken_at": None,
-                 "answered_at": None, "answer": None, "told": None, "stranded": None}
+                 "answered_at": None, "answer": None, "told": None, "stranded": None,
+                 "notes": []}
         with _lock:
             self._save(fault)
         self.events.emit("fault.reported", tab=tab, id=fault["id"], kind=kind,
@@ -108,24 +129,115 @@ class Faults:
         logger.info("%s %s filed by %s: %s", kind, fault["id"], tab, fault["title"])
         return fault
 
+    def _look(self) -> dict[str, Any]:
+        """The keeper as it last showed itself: when it looked, how long it said it would be
+        busy, its own `report` with when it came, and whether the machine tab was told it is
+        gone. A file a daemon that kept fewer of these wrote has the rest unset."""
+        kept = load_json(self.paths.keeper, "the keeper's last look") or {}
+        return {"seen": None, "busy_until": None, "report": None, "reported_at": None,
+                "told_gone": False, **kept}
+
+    def _show(self, **changed: Any) -> None:
+        with _lock:
+            save_json(self.paths.keeper, {**self._look(), **changed})
+
     def keeper_reachable(self, now: float) -> tuple[bool, str]:
         """Whether a keeper will take a fault, and in words, when it last looked."""
-        seen = load_json(self.paths.keeper, "the keeper's last look")
-        if seen is None:
+        look = self._look()
+        if look["seen"] is None:
             return False, "no keeper has ever looked at this machine"
-        if now - seen["seen"] < SEEN_SECONDS or now < seen["busy_until"]:
-            return True, f"the keeper last looked {round(now - seen['seen'])} s ago"
-        return False, f"the keeper last looked {round((now - seen['seen']) / 60)} minutes ago"
+        ago = now - look["seen"]
+        in_session = look["report"] is not None and look["report"].get("session") is not None
+        if ago < SEEN_SECONDS or now < look["busy_until"] and not in_session:
+            return True, f"the keeper last looked {round(ago)} s ago"
+        return False, f"the keeper last looked {round(ago / 60)} minutes ago"
+
+    def gone(self, now: float, since: float) -> tuple[bool, str]:
+        """Whether no keeper is reachable though this daemon, up `since`, has given one the time
+        to look, and when it last did. A machine that was off is not a keeper that is gone."""
+        reachable, when = self.keeper_reachable(now)
+        return not reachable and now - since >= SEEN_SECONDS, when
+
+    def liveness(self, now: float, since: float) -> tuple[str | None, str]:
+        """What the machine tab has not heard of the keeper: "gone", "back", or None."""
+        told = self._look()["told_gone"]
+        gone, when = self.gone(now, since)
+        if gone and not told:
+            return "gone", when
+        if told and self.keeper_reachable(now)[0]:
+            return "back", when
+        return None, when
+
+    def told_liveness(self, state: str) -> None:
+        self._show(told_gone=state == "gone")
+
+    # --- notes ----------------------------------------------------------------------------
+    def note(self, id: str, sender: str, text: str) -> dict[str, Any]:
+        """A word on a fault still waiting, from the keeper or the machine tab to the other."""
+        text = text.strip()
+        if not text:
+            raise SessionError("a note needs its `text`")
+        if len(text) > NOTE_CHARS:
+            raise SessionError(f"a note is at most {NOTE_CHARS} characters; this is {len(text)}")
+        with _lock:
+            fault = self.get(id)
+            if fault["status"] not in WAITING:
+                raise SessionError(f"{id} is answered already ({fault['status']}), so nobody "
+                                   "reads a note on it")
+            note = {"n": len(fault["notes"]) + 1, "from": sender, "at": time.time(),
+                    "text": text, "read_at": None}
+            fault["notes"].append(note)
+            self._save(fault)
+        self.events.emit("fault.noted", id=id, n=note["n"], sender=sender)
+        return note
+
+    def read(self, id: str, sender: str, through: int) -> dict[str, Any]:
+        """`sender`'s notes up to number `through` have reached the other side."""
+        with _lock:
+            fault = self.get(id)
+            unread = [n for n in fault["notes"] if n["from"] == sender and n["n"] <= through
+                      and n["read_at"] is None]
+            for note in unread:
+                note["read_at"] = time.time()
+            if unread:
+                self._save(fault)
+        return fault
+
+    def untold_notes(self) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """The keeper's notes no machine tab has had; one answered since has its findings yet."""
+        return [(f, n) for f in self.all() for n in f["notes"]
+                if n["from"] == KEEPER and n["read_at"] is None]
 
     # --- the keeper -----------------------------------------------------------------------
     def seen(self, busy_seconds: float = 0) -> dict[str, Any]:
         """The keeper looked, and will not look again for up to `busy_seconds` (a session); it
-        is answered with the faults waiting and the plan it paces them by."""
+        is answered with the faults waiting, each with the machine tab's notes it has not read,
+        and the plan it paces them by."""
         now = time.time()
-        with _lock:
-            save_json(self.paths.keeper, {"seen": now, "busy_until": now + busy_seconds})
-        return {"faults": [f for f in self.all() if f["status"] in WAITING],
+        self._show(seen=now, busy_until=now + busy_seconds)
+        return {"faults": [_for_keeper(f) for f in self.all() if f["status"] in WAITING],
                 "plan": plan_view(load_json(self.paths.plan, "plan"), now)}
+
+    def report_state(self, report: str) -> dict[str, Any]:
+        """The keeper's own account of itself, a JSON object: its `state` and `why`, the
+        `source` of the keeper.py it runs, the `release` it believes the machine runs, and
+        `session`, the one it is running (its `id`, the fault it is `on`, when it `started`, and
+        the last it `said`) or null. Sending it is a look."""
+        if len(report) > REPORT_CHARS:
+            raise SessionError(f"a keeper's report is at most {REPORT_CHARS} characters; this is "
+                               f"{len(report)}")
+        try:
+            said = json.loads(report)
+        except json.JSONDecodeError as exc:
+            raise SessionError(f"a keeper's report is one JSON object: {exc}") from exc
+        if not isinstance(said, dict) or not isinstance(said.get("state"), str):
+            raise SessionError("a keeper's report is one JSON object naming its `state`")
+        now = time.time()
+        # `busy_until` stands: a session outlasts each report of it.
+        busy_until = self._look()["busy_until"]
+        self._show(seen=now, busy_until=now if busy_until is None else busy_until,
+                   report=said, reported_at=now)
+        return {"ok": True}
 
     def take(self, id: str, busy_seconds: float = 0) -> dict[str, Any]:
         with _lock:
@@ -136,7 +248,7 @@ class Faults:
             self._save(fault)
         self.seen(busy_seconds)
         self.events.emit("fault.taken", id=id)
-        return fault
+        return _for_keeper(fault)
 
     def answer(self, id: str, verdict: str, words: str = "") -> dict[str, Any]:
         """The keeper's verdict, once: the same verdict again (an answer whose reply the keeper
@@ -172,11 +284,11 @@ class Faults:
         """Answered while no machine tab was open to hear it."""
         return [f for f in self.all() if f["status"] in VERDICTS and f["told"] is None]
 
-    def stranded(self, now: float) -> tuple[list[dict[str, Any]], str]:
-        """The faults still waiting while no keeper is reachable that the machine tab has not
+    def stranded(self, now: float, since: float) -> tuple[list[dict[str, Any]], str]:
+        """The faults still waiting while the keeper is `gone` that the machine tab has not
         been told of, and when the keeper last looked."""
-        reachable, when = self.keeper_reachable(now)
-        if reachable:
+        gone, when = self.gone(now, since)
+        if not gone:
             return [], when
         return [f for f in self.all() if f["status"] in WAITING and f["stranded"] is None], when
 
@@ -185,6 +297,56 @@ class Faults:
             fault = self.get(id)
             fault["stranded"] = machine_tab
             self._save(fault)
+
+    # --- what the machine tab can read ----------------------------------------------------
+    def line(self, now: float) -> str:
+        """The keeper in one line, for `status`."""
+        reachable, when = self.keeper_reachable(now)
+        waiting = [f for f in self.all() if f["status"] in WAITING]
+        taken = [f["id"] for f in waiting if f["status"] == "taken"]
+        return (f"{'reachable' if reachable else 'NOT reachable'}: {when}"
+                + (f"; working on {', '.join(taken)}" if taken else "")
+                + (f"; {len(waiting) - len(taken)} waiting" if len(waiting) > len(taken) else ""))
+
+    def view(self, now: float, id: str | None = None, notes: int = NOTES_SHOWN) -> dict[str, Any]:
+        """The keeper and everything filed for it, read and never a look of the keeper's. With
+        `id`, that one whole with its last `notes` notes, and the last its session said."""
+        look = self._look()
+        reachable, when = self.keeper_reachable(now)
+        report = look["report"]
+        keeper = {"reachable": reachable, "why": when, "last_seen": _utc(look["seen"]),
+                  "seconds_ago": None if look["seen"] is None else round(now - look["seen"]),
+                  "busy_until": _utc(look["busy_until"]), "reported_at": _utc(look["reported_at"]),
+                  "report": report}
+        session = None if report is None else report.get("session")
+        if id is not None:
+            fault = self.get(id)
+            shown = fault["notes"][-notes:]
+            return {"keeper": {**keeper, "report": None if report is None else
+                               {**report, "session": None if session is None else session["id"]}},
+                    "filed": {**_brief(fault), "body": fault["body"], "affects": fault["affects"],
+                              "notes": [{**n, "at": _utc(n["at"]), "read_at": _utc(n["read_at"])}
+                                        for n in shown],
+                              "earlier_notes": len(fault["notes"]) - len(shown)},
+                    "session": session if session is not None and session["on"] == id else None}
+        return {"keeper": keeper, "filed": [_brief(f) for f in self.all()]}
+
+
+def _utc(at: float | None) -> str | None:
+    return None if at is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def _brief(fault: dict[str, Any]) -> dict[str, Any]:
+    return {**{k: fault[k] for k in ("id", "kind", "title", "status", "answer")},
+            **{k: _utc(fault[k]) for k in ("reported_at", "taken_at", "answered_at")},
+            "note_count": len(fault["notes"]),
+            "unread_by_keeper": len(_for_keeper(fault)["notes"])}
+
+
+def _for_keeper(fault: dict[str, Any]) -> dict[str, Any]:
+    """A fault as the keeper is handed it: of its notes, the machine tab's it has not read."""
+    return {**fault, "notes": [n for n in fault["notes"]
+                               if n["from"] == MACHINE and n["read_at"] is None]}
 
 
 def _around(tabs: str) -> str:
@@ -232,3 +394,22 @@ def stranded_message(fault: dict[str, Any], when: str) -> str:
     return (f"From the daemon: no keeper is reachable for fault {fault['id']} "
             f"({fault['title']}) — {when} — so it is not being fixed. " + _around(tabs)
             + " A keeper that comes back takes it, and you are told its answer.")
+
+
+def taken_message(fault: dict[str, Any]) -> str:
+    return (f"The keeper took {fault['kind']} {fault['id']} ({fault['title']}): a session on it is "
+            "starting. Its notes reach you as it works, and `fault_note` reaches it.")
+
+
+def note_message(fault: dict[str, Any], note: dict[str, Any]) -> str:
+    return f"The keeper, on {fault['kind']} {fault['id']} ({fault['title']}): {note['text']}"
+
+
+def liveness_message(state: str, when: str) -> str:
+    if state == "back":
+        return f"From the daemon: the keeper is reachable again ({when}). `keeper` shows it."
+    return (f"From the daemon: no keeper is reachable ({when}). Until one looks, nothing outside "
+            "this machine repairs it or takes what you file; a bug you meet in RaiGolmi you work "
+            "around. Tell the owner when they are next here: the keeper is turned on under "
+            "Settings → Keeper in RaiGolmi's window, and needs Docker Desktop running on the "
+            "Windows PC. You are told when one looks.")
