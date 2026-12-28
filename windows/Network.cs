@@ -4,8 +4,9 @@
 // Every Every the API is asked for its front page, which any answer but a 5xx shows to be
 // reached. Out twice in a row, the log says so with what still answers (Checks) and each adapter
 // as Windows has it (Adapters); an adapter that changes is logged as it does. While it lasts,
-// what a user without administrator rights can run is run (Remedies); restarting an adapter needs
-// those rights, which this program does not have. When it is over the log says how long it was,
+// what a user without administrator rights can run is run: Wi-Fi that is disconnected is connected
+// again (Reconnect), as Windows does not always, after an adapter's driver dropped it, and then
+// Remedies. Restarting an adapter needs those rights, which this program does not have. When it is over the log says how long it was,
 // and what Windows logged of it is kept for the keeper (KeepEvents).
 using System;
 using System.Diagnostics;
@@ -29,6 +30,9 @@ static class NetworkWatch
     static readonly (int Minutes, string Arguments)[] Remedies = { (5, "/flushdns"), (10, "/renew") };
     static readonly TimeSpan RemedyAgain = TimeSpan.FromMinutes(30);
 
+    // How often Wi-Fi still disconnected is asked to connect: well past what one attempt takes.
+    static readonly TimeSpan ReconnectEvery = TimeSpan.FromMinutes(2);
+
     static string adapters;
     static readonly object adaptersLock = new object();
 
@@ -49,6 +53,10 @@ static class NetworkWatch
         DateTime remedied = DateTime.MinValue;
         int remedy = 0;
         bool said = false;
+        // The Wi-Fi network joined while the API was last reached; null on a cable.
+        string wifi = null;
+        bool wifiRead = false;
+        DateTime reconnected = DateTime.MinValue;
         while (true)
         {
             try
@@ -67,6 +75,9 @@ static class NetworkWatch
                     since = null;
                     said = false;
                     remedy = 0;
+                    if (!wifiRead)
+                        wifi = Joined();
+                    wifiRead = true;
                 }
                 else if (since == null)
                     since = now;
@@ -76,12 +87,19 @@ static class NetworkWatch
                         note("network: the API cannot be reached from Windows: " + error + "; " + Checks() +
                              "; adapters: " + Adapters());
                     said = true;
+                    wifiRead = false;
+                    if (wifi != null && !WifiUp() && now - reconnected >= ReconnectEvery)
+                    {
+                        reconnected = now;
+                        note("network: Wi-Fi is disconnected; " +
+                             Remedy("netsh", "wlan connect name=\"" + wifi + "\""));
+                    }
                     bool due = remedy < Remedies.Length ? now - since >= TimeSpan.FromMinutes(Remedies[remedy].Minutes)
                                                         : now - remedied >= RemedyAgain;
                     if (due)
                     {
                         note("network: still out; " + Checks());
-                        note("network: " + Remedy(Remedies[Math.Min(remedy, Remedies.Length - 1)].Arguments));
+                        note("network: " + Remedy("ipconfig", Remedies[Math.Min(remedy, Remedies.Length - 1)].Arguments));
                         remedy++;
                         remedied = now;
                     }
@@ -194,16 +212,35 @@ static class NetworkWatch
         }
     }
 
-    static string Remedy(string arguments)
+    static bool WifiUp()
+    {
+        return NetworkInterface.GetAllNetworkInterfaces().Any(n =>
+            n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 && n.OperationalStatus == OperationalStatus.Up);
+    }
+
+    // The Wi-Fi network this PC is on, or null. netsh words its lines in Windows' language, all but
+    // SSID; the profile Windows saves for a network is named as the network is.
+    static string Joined()
+    {
+        using (Process p = Process.Start(Keeper.Captured("netsh", "wlan show interfaces")))
+        {
+            string said = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            var ssid = System.Text.RegularExpressions.Regex.Match(said, @"(?m)^\s*SSID\s*:\s*([^\r\n""]+?)\s*$");
+            return ssid.Success ? ssid.Groups[1].Value : null;
+        }
+    }
+
+    static string Remedy(string program, string arguments)
     {
         try
         {
-            var (code, said) = Keeper.Run(Keeper.Captured("ipconfig", arguments), TimeSpan.FromMinutes(2));
-            return "ipconfig " + arguments + " " + Keeper.Ended(code) + ": " + said;
+            var (code, said) = Keeper.Run(Keeper.Captured(program, arguments), TimeSpan.FromMinutes(2));
+            return program + " " + arguments + " " + Keeper.Ended(code) + ": " + said;
         }
         catch (System.ComponentModel.Win32Exception e)
         {
-            return "ipconfig " + arguments + " could not be run: " + e.Message;
+            return program + " " + arguments + " could not be run: " + e.Message;
         }
     }
 

@@ -67,6 +67,22 @@ def test_an_outage_holds_every_tab_and_its_end_resumes_the_cut_ones_and_says_why
     assert w.repaired == [], "the PC's network is not this machine's to repair"
 
 
+def test_a_network_that_drops_calls_silently_is_found_with_none_failing(m):
+    w = World(m.h)
+    w.error = "timed out"
+    w.reach.tick(T0)
+    w.reach.tick(T0 + CONFIRM_SECONDS)
+    assert len(m.h.events_of("api.unreachable")) == 1
+
+
+def test_a_failed_call_is_followed_up_before_the_next_look(m):
+    w = World(m.h)
+    w.reach.tick(T0)
+    w.fail("timed out")
+    w.reach.tick(T0 + reach.PROBE_SECONDS)
+    assert w.reach._suspect == T0 + reach.PROBE_SECONDS
+
+
 def test_the_name_service_is_restarted_until_it_answers(m):
     w = World(m.h)
     w.cause = reach.NAMES

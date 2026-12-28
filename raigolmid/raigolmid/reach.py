@@ -1,9 +1,11 @@
-"""Whether this machine reaches the API, watched whenever a call to it fails.
+"""Whether this machine reaches the API, watched all the time.
 
 Every tab works through one address, so a machine that cannot reach it stops whole: a PC that
 loses its network cuts every turn off at once, and a turn resumed before it is back only fails
 again. This asks the API itself, which costs no turn (`probe`: a request for `/`, which any
-answer but a 5xx shows to be served), from the first call that fails until one is answered:
+answer but a 5xx shows to be served), every `WATCH_SECONDS`, and every `PROBE_SECONDS` from the
+first call that fails until one is answered. Not at a failed call alone: a network that drops
+packets rather than refusing them leaves each call waiting minutes before it fails.
 
 - **out for `CONFIRM_SECONDS`**, it is said once (`api.unreachable`) with why (`diagnose`), and
   kept in `Paths.unreachable`. Until it is over the channels push nothing (`channel.py`), no cut
@@ -44,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 # Out for this long before it is said: a drop of seconds is Claude Code's own to retry.
 CONFIRM_SECONDS = 60.0
+WATCH_SECONDS = 60.0
 PROBE_SECONDS = 10.0
 REPAIR_SECONDS = 300.0
 ANSWER_SECONDS = 10.0
@@ -184,11 +187,9 @@ class Reach:
         self._known: tuple[str, ...] = ()
         # The outage said and not over, as in `Paths.unreachable`: a restart goes on with it.
         self._out: dict[str, Any] | None = load_json(paths.unreachable, "the API's outage")
-        # When the calls failing now began to, before that is an outage. Asked at the start, for
-        # the addresses and for an outage that began while the daemon was down.
+        # When the calls failing now began to, before that is an outage.
         self._suspect: float | None = None
-        self._ask = True
-        self._next = 0.0
+        self._asked = self._next = 0.0
         self._repair_at = 0.0
 
     def run(self, stop: threading.Event) -> None:
@@ -201,15 +202,15 @@ class Reach:
 
     def on_event(self, event: Event) -> None:
         if event.type == "credproxy.upstream_failed" and event.data["host"] == INTERCEPTED:
-            self._ask = True
+            self._next = min(self._next, self._asked + PROBE_SECONDS)
 
     def tick(self, now: float) -> None:
-        if not self._ask or now < self._next:
+        if now < self._next:
             return
-        self._next = now + PROBE_SECONDS
+        self._asked, self._next = now, now + PROBE_SECONDS
         error = self._probe()
         if error is None:
-            self._ask, self._suspect = False, None
+            self._suspect, self._next = None, now + WATCH_SECONDS
             try:
                 self._known = self._find()
             except OSError as exc:
