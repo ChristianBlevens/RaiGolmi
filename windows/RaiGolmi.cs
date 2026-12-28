@@ -78,6 +78,9 @@ static class Launcher
                 Log("door: starting the machine: " + reason);
             }
             Application.EnableVisualStyles();
+            // Before Prepare, whose boxes and disk picker make this thread's first controls: Windows
+            // Forms refuses the mode after them, which ended the launcher once a disk was chosen.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Machine machine;
             try
             {
@@ -103,7 +106,6 @@ static class Launcher
                 return 0;        // the disk picker was cancelled
             if (tookStart && machine.Keeper != null)
                 machine.Keeper.Record("start", "the door started a launcher");
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             AppDomain.CurrentDomain.UnhandledException += (sender, e) => Crashed(machine, e.ExceptionObject);
             Application.Run(new Window(machine, recoveries));
             return 0;
@@ -2298,6 +2300,11 @@ class Window : Form
     // in one sentence each.
     string Explain(string log)
     {
+        // Windows ends a program whose DLL is missing before it can say anything, so only the
+        // code tells: STATUS_DLL_NOT_FOUND, and STATUS_ENTRYPOINT_NOT_FOUND for one too old or new.
+        if (qemu.ExitCode == unchecked((int)0xC0000135) || qemu.ExitCode == unchecked((int)0xC0000139))
+            return "A library QEMU needs is missing from MSYS2 or does not match it, so the machine " +
+                   "cannot start. Run setup.bat, which installs what is missing.";
         if (machine.Settings.Venus && (log.Contains("venus") || log.Contains("blob")))
             return VenusRefused;
         if (log.Contains("WHPX: No accelerator found"))

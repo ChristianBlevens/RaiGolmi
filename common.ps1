@@ -415,6 +415,17 @@ public static extern int WHvGetCapability(int code, out int present, uint size, 
                                                   @{ Tag = "virglrenderer-venus-$venusVersion"; Version = $venusVersion
                                                      Names = @('virglrenderer-venus') }) } }
     }
+    # The patched QEMU loads libncursesw6.dll and its package does not name ncurses, so pacman
+    # installs it only when something else asks for it, and without it Windows ends QEMU before it
+    # says a word (0xC0000135). After the patched packages, whose install brings MSYS2 up to date;
+    # on an MSYS2 older than the mirror, whose package is gone from it, that upgrade comes first.
+    if (-not (Test-Path "$msys2\ucrt64\bin\libncursesw6.dll")) {
+        $missing += @{ What = "MSYS2's ncurses (QEMU does not start without its libncursesw6.dll)"
+                       How  = 'In the MSYS2 shell: pacman -S mingw-w64-ucrt-x86_64-ncurses'
+                       Closed = $true
+                       Do   = { Msys ('pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-ncurses || ' +
+                                      'pacman -Syu --needed --noconfirm mingw-w64-ucrt-x86_64-ncurses') } }
+    }
 
     return $missing
 }
