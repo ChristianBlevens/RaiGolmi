@@ -4,10 +4,11 @@
 // Every Every the API is asked for its front page, which any answer but a 5xx shows to be
 // reached. Out twice in a row, the log says so with what still answers (Checks) and each adapter
 // as Windows has it (Adapters); an adapter that changes is logged as it does. While it lasts,
-// what a user without administrator rights can run is run: Wi-Fi that is disconnected is connected
-// again (Reconnect), as Windows does not always, after an adapter's driver dropped it, and then
-// Remedies. Restarting an adapter needs those rights, which this program does not have. When it is over the log says how long it was,
-// and what Windows logged of it is kept for the keeper (KeepEvents).
+// what a user without administrator rights can run is run: Wi-Fi that is disconnected is asked to
+// connect again every ReconnectEvery, as Windows does not always once an adapter's driver dropped
+// it, and then Remedies. Restarting an adapter needs those rights, which this program does not
+// have. When it is over the log says how long it was, and what Windows logged of it is kept for
+// the keeper (KeepEvents).
 using System;
 using System.Diagnostics;
 using System.IO;
