@@ -315,3 +315,19 @@ def test_a_paused_tabs_job_is_not_timed_while_it_is_frozen(h):
     h.session.intent.tabs[tab].status = "paused"
     h.session.jobs.tick()
     assert _signals(h, instance) == [] and h.events_of("job.overrun") == []
+
+
+def test_a_working_tab_hears_of_its_paused_and_its_gone_job_at_its_next_tool_call(h):
+    channels = Channels(h.session, h.events)
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.session.intent.tabs[tab].busy = True
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 300, "a guess")
+    _past_due(h, tab, "build")
+    h.session.jobs.tick()
+    [told] = channels.take_midturn(tab)
+    assert "'build'" in told and "paused" in told
+
+    h.session.repair(instance)
+    h.session.jobs.tick()
+    [told] = channels.take_midturn(tab)
+    assert "'build'" in told and "is gone" in told

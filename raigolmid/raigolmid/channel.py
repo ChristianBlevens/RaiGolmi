@@ -81,12 +81,13 @@ SILENT_SECONDS = 30.0
 # What reaches a working tab at its next tool call (`take_midturn`): words a person or another
 # tab would type into it — a direction, the janitor's word, a tab's message and the answer to
 # one, the user's words through a face, the keeper's note, which may say the machine is about to
-# restart. Everything else needs a turn of its own and waits for
+# restart. And its own job paused past its prediction or gone, which nothing moves until the tab
+# acts on it. Everything else needs a turn of its own and waits for
 # the tab to be idle, which a run tab working its session in one turn reaches only as it ends.
 DIRECTED = "coordinator.directed"
 KEEPER_NOTE = "coordinator.keeper_note"
 MIDTURN = frozenset({DIRECTED, "janitor.told", "message.sent", "message.answered",
-                     "face.asked", KEEPER_NOTE})
+                     "face.asked", KEEPER_NOTE, "job.overrun", "job.gone"})
 # The message that opens a tab taking over another's work (`coordinator.py`): it says to start
 # from `SESSION-START.md`, so it goes ahead of what was carried over from the closed tab.
 OPENING = frozenset({"coordinator.continued", "coordinator.restarted",

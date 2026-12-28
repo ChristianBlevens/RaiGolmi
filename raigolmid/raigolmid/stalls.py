@@ -15,8 +15,8 @@ named as waited on (`agent_stop.py`), and the processes in its agent's container
 tab's sandbox toolbelt — read from the host, since the janitor has no shell in a sandbox. A wait that is real — a long test the tab is rightly
 waiting on — is said too, and the janitor's look leaves it alone: one look is the price of
 never missing a hang. A job of the tab's paused past its prediction (`job.overrun`) ends what
-that look judged, so it starts a new episode: the message saying so waits for the turn to end,
-and a turn waiting on the paused job never ends by itself. The janitor's own stall has nobody to take it, so it is unstuck here.
+that look judged, so it starts a new episode: the message saying so waits for the tab's next
+tool call or its turn's end, and a turn waiting on the paused job reaches neither by itself. The janitor's own stall has nobody to take it, so it is unstuck here.
 
 `unstick` is the janitor's repair: the tab restarted on its conversation, which ends its turn
 and every background task in its container, and a note queued on its channel (`channel.py`),
