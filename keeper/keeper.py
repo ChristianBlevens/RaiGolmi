@@ -604,7 +604,7 @@ def claude_ready(paths: Paths, refused: str | None) -> tuple[str, str]:
 def read_outcome(log: Path) -> dict[str, Any]:
     """A session's verdict from its stream-json log: the last line starting `KEEPER:` of the
     final `result` message. `reached`: Claude answered at least once, so the session spent
-    plan usage. `signed_out`: the API refused the sign-in (401). `unreached`: the session ended
+    plan usage; an API error Claude Code writes as an assistant message is not Claude's. `signed_out`: the API refused the sign-in (401). `unreached`: the session ended
     on an API error, or never had an answer (the network), so it did no repair."""
     result, reached = None, False
     if log.exists():
@@ -613,7 +613,8 @@ def read_outcome(log: Path) -> dict[str, Any]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict) and row.get("type") == "assistant":
+            if (isinstance(row, dict) and row.get("type") == "assistant"
+                    and not row.get("is_api_error_message")):
                 reached = True
             if isinstance(row, dict) and row.get("type") == "result":
                 result = row
@@ -624,6 +625,9 @@ def read_outcome(log: Path) -> dict[str, Any]:
         return {**outcome, "verdict": f"KEEPER: not fixed: Claude refused the keeper's sign-in ({text[:300]})"}
     if status is not None:
         outcome["unreached"] = f"the API answered {status}: {text[:300]}"
+    elif result is not None and result.get("is_error") and result.get("api_error"):
+        # No answer at all has no status: the network went, before the session's work or in it.
+        outcome["unreached"] = f"the API was not reached ({result['api_error']}): {text[:300]}"
     elif not reached:
         outcome["unreached"] = f"Claude never answered: {text[:300] or 'the session ended without a result'}"
     if outcome["unreached"] is not None:

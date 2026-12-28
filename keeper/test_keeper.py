@@ -280,6 +280,20 @@ def test_verdict_read_from_stream_json(tmp_path: Path) -> None:
                                "result": "OAuth token has expired"}))
     outcome = k.read_outcome(log)
     assert outcome["signed_out"] and outcome["unreached"] is None
+    # The network gone, as Claude Code 2.1 ends on it: its own words as an assistant message, and a
+    # result with no status. A session cut off after Claude had answered is no more finished.
+    gone = [json.dumps({"type": "assistant", "is_api_error_message": True, "message": {"content": [
+                {"type": "text", "text": "API Error: Can't reach the API server"}]}}),
+            json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                        "api_error_status": None, "api_error": "connection_failed",
+                        "result": "API Error: Can't reach the API server"})]
+    log.write_text("\n".join(gone))
+    outcome = k.read_outcome(log)
+    assert not outcome["reached"]
+    assert outcome["unreached"].startswith("the API was not reached (connection_failed)")
+    log.write_text("\n".join([json.dumps({"type": "assistant"}), *gone]))
+    outcome = k.read_outcome(log)
+    assert outcome["reached"] and outcome["unreached"] is not None
 
 
 def test_key_is_appended_once(world: World, tmp_path: Path) -> None:
