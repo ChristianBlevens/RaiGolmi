@@ -24,6 +24,8 @@ try { $alone = $running.WaitOne(5000) }
 catch [System.Threading.AbandonedMutexException] { $alone = $true }
 if (-not $alone) { Fail 'Another setup of RaiGolmi is already running. Let it finish, then run setup.bat again.' }
 
+$closedByOwner = [System.Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\RaiGolmi-closed-by-owner')
+
 # Published by .github/workflows/publish.yml. `latest` (main) or a branch's tag, and `<commit>`,
 # carry the launcher and a fresh disk; `host-<commit>` is the host image a machine already
 # installed upgrades to. Which one this machine follows is `$channelRecord`.
@@ -39,7 +41,7 @@ $package, $tag = $Matches[1], $Matches[2]
 # a blob redirects to the CDN that serves it. Its exit code is read, not its stderr.
 function Curl-Json([string[]]$arguments) {
     $ErrorActionPreference = 'Continue'
-    $said = & curl.exe -fsS @arguments
+    $said = & curl.exe @curlPatience -fsS @arguments
     if ($LASTEXITCODE -ne 0) { Fail "Asking $registry failed (curl exit $LASTEXITCODE): $($arguments[-1])" }
     return ($said -join "`n") | ConvertFrom-Json
 }
@@ -82,7 +84,7 @@ function Download([string]$token, $layer, [string]$target) {
             Fail "$shortfall Free some space on it, then run setup.bat again."
         }
         Write-Host ("Downloading $(Split-Path -Leaf $target) ({0:N1} GB)..." -f ($layer.size / 1GB))
-        & curl.exe -fL --retry 5 -C - -o $partial -H "Authorization: Bearer $token" `
+        & curl.exe @curlPatience -fL -C - -o $partial -H "Authorization: Bearer $token" `
             "https://$registry/v2/$package/blobs/$($layer.digest)"
         # 23 is curl failing to write what it received: the drive filled, or refused the file.
         if ($LASTEXITCODE -eq 23) {
@@ -100,6 +102,10 @@ function Download([string]$token, $layer, [string]$target) {
     Move-Item -Force $partial $target
 }
 
+# An upgrade cut off once its image could have been started is settled first, which needs no network.
+$upgrade = Read-Upgrade
+if ($upgrade -and $upgrade.stage -in 'restart', 'install', 'trial', 'undo') { Finish-Trial }
+
 # Unattended, what needs only QEMU closed waits for the window to close (Install-Closed): the
 # rest needs a person, and Install-Missing refuses it.
 $closed = @()
@@ -114,6 +120,7 @@ $short = $release.Revision.Substring(0, 12)
 Update-Checkout $package $release.Revision
 
 if ((Test-Path $disk) -and (Test-Path $exe) -and $installed -eq $release.Revision) {
+    if ($upgrade) { Remove-Item $upgradeRecord, $lastExe -ErrorAction SilentlyContinue }
     if ($closed.Count -eq 0) {
         Write-Host "RaiGolmi is up to date (release $short)."
         exit 0
@@ -137,17 +144,37 @@ if (-not (Test-Path $disk)) {
 }
 
 # A machine is already on the disk: it switches to this release's host image, which it
-# downloads itself, and the launcher is replaced once its window has closed.
+# downloads itself, and the launcher is replaced once its window has closed. The release is
+# recorded once the machine has proven itself on it.
+$tries = if ($upgrade -and $upgrade.release -eq $release.Revision) { $upgrade.tries + 1 } else { 1 }
+if ($tries -gt 3) { Fail "The upgrade to release $short was cut off 3 times, so it is not taken up again. The machine keeps what it runs." }
+$upgrade = @{ release = $release.Revision; image = $host_image; stage = 'download'; tries = $tries }
+Record-Stage 'download'
 $next = "$exe.next"
 Download $token $release.Files['RaiGolmi.exe'] $next
 # With no window open the new launcher replaces the old at once, so the one the upgrade opens
 # is the new one, writing its state where this script reads it.
-if (-not (Test-Path $exe) -or -not (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) {
-    Move-Item -Force $next $exe
-}
+if (-not (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) { Replace-Launcher $next }
 Record-Disk
+Record-Stage 'switch'
 Apply-Upgrade -image $host_image
+Record-Stage 'install'
 Install-Closed $closed
-if (Test-Path $next) { Move-Item -Force $next $exe }
+if ((Test-Path $next) -and (Get-FileHash $next).Hash -ne (Get-FileHash $exe).Hash) {
+    # Still open when the machine already ran the image and nothing had to be installed.
+    if (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) { Close-RaiGolmi 'to start the new launcher' }
+    Replace-Launcher $next
+}
+Remove-Item $next -ErrorAction SilentlyContinue
+Record-Stage 'trial'
+if (Owner-Closed) { Interrupted 'The new release is in place and has not been started yet.' }
+Open-RaiGolmi "Release $short is in place."
+Write-Host 'Waiting for the machine to prove itself on it...'
+$why = Wait-Proven
+if (-not $why -and $booted -ne $host_image) { $why = "the machine went back to $booted by itself" }
+if ($why) { Undo-Upgrade $why }
+End-Trial
 Record-Release $release.Revision
-Open-RaiGolmi "Updated to release $short, with everything on the machine kept."
+Remove-Item $upgradeRecord
+Remove-Item $lastExe -ErrorAction SilentlyContinue
+Write-Host "Updated to release $short, with everything on the machine kept."

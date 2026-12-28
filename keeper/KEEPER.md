@@ -97,7 +97,11 @@ Ask the launcher, never Windows directly:
     python3 /work/RaiGolmi/keeper/keeper.py request start|restart|upgrade '<why>'
 
 `upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
-(`latest`, built from main, without one), and the machine closes and reopens. The launcher deletes a request it took and records the outcome in
+(`latest`, built from main, without one), and the machine closes and reopens. Setup then waits for
+the machine to prove itself on the new image and otherwise puts the image and the launcher before
+it back; its last line, in `last_request` once it ends, says which. An upgrade cut off, by the
+owner closing the window for one, leaves `/launcher/upgrade.json` naming its stage, and the
+launcher takes it up again five minutes after its next start. The launcher deletes a request it took and records the outcome in
 launcher.json's `last_request`; with no launcher running, its scheduled door takes it within
 5 minutes.
 

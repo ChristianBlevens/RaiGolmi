@@ -194,8 +194,9 @@ def repair(cause: str) -> str:
 def outage(data: dict[str, Any]) -> str:
     """An `api.reached` in words, for whoever it cut off."""
     clock = lambda t: time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(t))  # noqa: E731
+    minutes = round((data["until"] - data["since"]) / 60)
     return (f"the API could not be reached from {clock(data['since'])} to "
-            f"{clock(data['until'])} ({round((data['until'] - data['since']) / 60)} minutes): "
+            f"{clock(data['until'])} ({minutes} minute{'' if minutes == 1 else 's'}): "
             f"{CAUSES[data['cause']]}"
             + (f". The daemon ran {'; '.join(data['repairs'])}" if data["repairs"] else ""))
 

@@ -156,3 +156,8 @@ def test_a_dns_answer_is_read_as_one_only_with_an_address(monkeypatch):
     assert reach.dns_answers("127.0.0.1", "api.example")
     assert not reach.dns_answers("127.0.0.1", "api.example")
     server.close()
+
+
+def test_an_outage_of_one_minute_is_said_so():
+    said = reach.outage({"since": 0.0, "until": 60.0, "cause": reach.NETWORK, "repairs": []})
+    assert "(1 minute): " in said

@@ -566,7 +566,14 @@ class Window : Form
     // that setup and whether or not it has ended since. A person's close while setup runs is
     // theirs, and leaves the machine closed.
     bool closedBySetup;
-    DateTime shutdownAt;
+    // The close being answered came from the title bar, the taskbar or Alt+F4, which send
+    // SC_CLOSE first; setup's Process.CloseMainWindow posts WM_CLOSE alone.
+    bool closeByHand;
+    // A setup was seen running, whoever started it, and its end has not been recorded.
+    bool setupSeen;
+    // Held from before this launcher starts a setup, which opens it seconds later: a close in
+    // between is told too (Keeper.TellOwnerClosed).
+    EventWaitHandle ownerClosed;
     Process setup;
     // A request from the keeper's inbox waits for the window's thread.
     volatile bool requestQueued;
@@ -608,6 +615,7 @@ class Window : Form
         keyboard = new Keyboard(this);
         if (machine.Keeper != null)
             machine.Keeper.Note = Note;
+        Keeper.OwnerOpened();
         if (machine.Ssh != null)
         {
             bridge = new Bridge(this, machine.Ssh);
@@ -720,6 +728,19 @@ class Window : Form
         {
             ShowSettings();
             m.Result = IntPtr.Zero;
+            return;
+        }
+        if (m.Msg == Native.WM_SYSCOMMAND && (m.WParam.ToInt64() & 0xFFF0) == Native.SC_CLOSE)
+        {
+            closeByHand = true;
+            try
+            {
+                base.WndProc(ref m);
+            }
+            finally
+            {
+                closeByHand = false;
+            }
             return;
         }
         // Answered here rather than by Form, whose answer to WM_QUERYENDSESSION is the close
@@ -1669,6 +1690,7 @@ class Window : Form
         if (machine.Keeper == null)
             return;
         TellKeeper();
+        BeginInvoke(new Action(ResumeUpgrade));
         if (requestQueued)
             return;
         Keeper.Request request = Keeper.Next();
@@ -1687,6 +1709,41 @@ class Window : Form
                 Note("keeper: " + Path.GetFileName(request.File) + " could not be acted on: " + e.Message);
             }
         }));
+    }
+
+    // Long enough after a start for the machine to say which jobs run, or for one that never will.
+    static readonly TimeSpan ResumeAfter = TimeSpan.FromMinutes(5);
+
+    // A setup this launcher did not start is the one that opened it, or a person's: how it ended is
+    // the last line it wrote. Then an upgrade cut off before it was proven (upgrade.json, which
+    // setup removes once it is over) is taken up again, as the keeper's own request is; setup
+    // counts the times and gives it up. On the window's thread, each Watch tick.
+    void ResumeUpgrade()
+    {
+        Keeper keeper = machine.Keeper;
+        if (keeper == null || exited || upgrading || draining || shutdownSent || recovering != null)
+            return;
+        if (Keeper.SetupRuns())
+        {
+            setupSeen = true;
+            return;
+        }
+        try
+        {
+            if (setupSeen)
+            {
+                setupSeen = false;
+                keeper.Record("upgrade", "setup ended: " + Keeper.SetupSaid());
+                Note("keeper: setup ended: " + Keeper.SetupSaid());
+            }
+            string stage = Keeper.Interrupted();
+            if (stage != null && DateTime.UtcNow - started >= ResumeAfter)
+                DrainForUpgrade("the upgrade cut off at '" + stage + "' is taken up again");
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        {
+            Note("keeper: how the upgrade stands could not be read: " + e.Message);
+        }
     }
 
     // A request is taken from the inbox once it is acted on, and what came of it is recorded.
@@ -1836,6 +1893,15 @@ class Window : Form
                 draining = false;
                 if (exited)
                     return;
+                // Closed or restarting since the upgrade was asked for: a setup started now would
+                // open the machine over that, so the next start takes it up.
+                if (shutdownSent || recovering != null)
+                {
+                    Keeper.LeaveUpgrade();
+                    keeper.Record("upgrade", "the machine was closed before setup started; the upgrade is " +
+                                  "taken up at the next start");
+                    return;
+                }
                 Note("keeper: " + outcome);
                 keeper.Record("upgrade", outcome);
                 StartUpgrade();
@@ -1848,12 +1914,14 @@ class Window : Form
     void StartUpgrade()
     {
         Keeper keeper = machine.Keeper;
+        ownerClosed = Keeper.HoldOwnerClosed();
         try
         {
             setup = Keeper.StartSetup();
         }
         catch (Exception e) when (e is LauncherError || e is System.ComponentModel.Win32Exception)
         {
+            ownerClosed.Dispose();
             keeper.Record("upgrade", "refused: setup could not be started: " + e.Message);
             return;
         }
@@ -1872,6 +1940,7 @@ class Window : Form
         if (exited)
             return;
         int code = setup.ExitCode;
+        ownerClosed.Dispose();
         upgrading = false;
         Note("keeper: setup exited with code " + code);
         Keeper keeper = machine.Keeper;
@@ -1880,37 +1949,27 @@ class Window : Form
         keeper.Record("upgrade", (code == 0 ? "setup finished with the machine still running" :
                                   "setup failed with code " + code) + "; its output is in " + Keeper.SetupLog);
         TellKeeper();
-        // Setup waits five minutes for the guest to power off (common.ps1 Close-RaiGolmi) and
-        // then stops, leaving nobody to end a shutdown that hangs. A setup that ended sooner
-        // leaves the guest the rest of that time, since a kill can lose what it is still
-        // writing. OnQemuExited starts it again.
-        if (!closedBySetup || poweredOff)
-            return;
-        TimeSpan left = SetupShutdown - (DateTime.UtcNow - shutdownAt);
-        if (left <= TimeSpan.Zero)
-        {
-            PowerOffAfterSetup();
-            return;
-        }
-        var deadline = new System.Windows.Forms.Timer { Interval = (int)left.TotalMilliseconds + 1 };
+    }
+
+    // A guest setup closed is powered off when it does not shut down, whether or not setup still
+    // runs: a new image that hangs is one setup closes to go back from (common.ps1 Undo-Upgrade),
+    // and it waits a little longer than this.
+    static readonly TimeSpan SetupShutdown = TimeSpan.FromMinutes(5);
+
+    void PowerOffLate()
+    {
+        var deadline = new System.Windows.Forms.Timer { Interval = (int)SetupShutdown.TotalMilliseconds };
         deadline.Tick += delegate
         {
             deadline.Dispose();
-            PowerOffAfterSetup();
+            if (exited || poweredOff || !closedBySetup)
+                return;
+            Note("powered off without asking: setup closed the machine and the guest did not shut down within " +
+                 SetupShutdown.TotalMinutes + " minutes");
+            poweredOff = true;
+            qemu.Kill();
         };
         deadline.Start();
-    }
-
-    static readonly TimeSpan SetupShutdown = TimeSpan.FromMinutes(5);
-
-    void PowerOffAfterSetup()
-    {
-        if (exited || poweredOff)
-            return;
-        Note("powered off without asking: setup ended and the guest did not shut down within " +
-             SetupShutdown.TotalMinutes + " minutes");
-        poweredOff = true;
-        qemu.Kill();
     }
 
     // A failure the user has to know about: in the log, and in front of them.
@@ -2022,12 +2081,14 @@ class Window : Form
         e.Cancel = true;
         if (!shutdownSent)
         {
-            closedBySetup = Keeper.SetupCloses();
-            if (!closedBySetup && Keeper.SetupRuns())
-                Note("closed by the user while setup was upgrading the machine, so it stays closed");
+            closedBySetup = !closeByHand && Keeper.SetupCloses();
+            if (!closedBySetup)
+                OwnerCloses();
             try
             {
                 AskGuestToShutDown();
+                if (closedBySetup)
+                    PowerOffLate();
             }
             catch (Exception ex)
             {
@@ -2044,15 +2105,32 @@ class Window : Form
             }
             return;
         }
-        // Setup reached its own close with the guest already going down: it opens the machine
-        // again after, and nobody may be there to answer a box.
-        if (Keeper.SetupCloses())
+        // Setup reached its own close with the guest already going down for the owner: it stays
+        // theirs, and nobody may be there to answer a box.
+        if (!closeByHand && Keeper.SetupCloses())
+            return;
+        // The owner closes the window setup is closing: from here on the close is theirs.
+        if (closedBySetup)
         {
-            closedBySetup = true;
+            closedBySetup = false;
+            OwnerCloses();
             return;
         }
         // A second close while the guest is still shutting down is the user deciding.
         OfferPowerOff("RaiGolmi was asked to shut down and has not finished.");
+    }
+
+    // The machine stays closed. A setup that runs is told, so it opens nothing (common.ps1
+    // Owner-Closed), and the upgrade it was at is taken up again at the next start.
+    void OwnerCloses()
+    {
+        if (!Keeper.TellOwnerClosed())
+            return;
+        string said = "the owner closed the window during the upgrade, so the machine stays closed; the " +
+                      "upgrade is taken up again at the next start";
+        Note(said);
+        if (machine.Keeper != null)
+            machine.Keeper.Record("upgrade", said);
     }
 
     // As the machine's power button: the guest shuts itself down and QEMU then exits.
@@ -2063,7 +2141,6 @@ class Window : Form
             d.StopListening();
         Qmp.Execute(machine.ControlPort, "system_powerdown", null);
         shutdownSent = true;
-        shutdownAt = DateTime.UtcNow;
         Note("asked the guest to shut down");
         ShowShuttingDown();
     }
@@ -2103,6 +2180,12 @@ class Window : Form
             if (exited || e.CloseReason == CloseReason.WindowsShutDown)
                 return;
             e.Cancel = true;
+            if (closedBySetup)
+            {
+                closedBySetup = false;
+                OwnerCloses();
+                return;
+            }
             OfferPowerOff("RaiGolmi was asked to shut down and has not finished.");
         };
         dialog.Show(this);
@@ -2881,6 +2964,70 @@ sealed class Keeper
             return false;
         closing.Dispose();
         return SetupRuns();
+    }
+
+    const string OwnerClosedEvent = @"Local\RaiGolmi-closed-by-owner";
+
+    public static EventWaitHandle HoldOwnerClosed()
+    {
+        return new EventWaitHandle(false, EventResetMode.ManualReset, OwnerClosedEvent);
+    }
+
+    // An upgrade asked for and not begun, as setup records one cut off (common.ps1 Read-Upgrade).
+    public static void LeaveUpgrade()
+    {
+        if (!File.Exists(UpgradeFile))
+            Durable.Write(UpgradeFile, "{\"release\": \"\", \"image\": \"\", \"stage\": \"waiting\", \"tries\": 0}");
+    }
+
+    static readonly string UpgradeFile = Path.Combine(Machine.Home, "upgrade.json");
+
+    // Setup holds this event while it runs (setup.ps1), set while the machine is closed because its
+    // owner closed it. False when no setup runs to be told.
+    public static bool TellOwnerClosed()
+    {
+        EventWaitHandle closed;
+        if (!EventWaitHandle.TryOpenExisting(OwnerClosedEvent, out closed))
+            return false;
+        using (closed)
+            closed.Set();
+        return true;
+    }
+
+    public static void OwnerOpened()
+    {
+        EventWaitHandle closed;
+        if (!EventWaitHandle.TryOpenExisting(OwnerClosedEvent, out closed))
+            return;
+        using (closed)
+            closed.Reset();
+    }
+
+    // The stage an upgrade was cut off at (common.ps1 Record-Stage), or null when none was.
+    public static string Interrupted()
+    {
+        if (!File.Exists(UpgradeFile))
+            return null;
+        try
+        {
+            using (var doc = JsonDocument.Parse(File.ReadAllText(UpgradeFile)))
+                return doc.RootElement.GetProperty("stage").GetString();
+        }
+        catch (Exception e) when (e is JsonException || e is KeyNotFoundException || e is InvalidOperationException)
+        {
+            throw new IOException(UpgradeFile + " is not what setup writes: " + e.Message);
+        }
+    }
+
+    // The last thing the unattended setup said.
+    public static string SetupSaid()
+    {
+        if (!File.Exists(SetupLog))
+            return SetupLog + " does not exist";
+        // Shared, because the shell that writes it can outlive setup by a moment.
+        using (var log = new StreamReader(new FileStream(SetupLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
+            return log.ReadToEnd().Split('\n').Select(line => line.Trim()).LastOrDefault(line => line.Length > 0) ??
+                   SetupLog + " is empty";
     }
 
     static bool Alive(int pid)
@@ -4179,7 +4326,7 @@ static class Native
     [DllImport("kernel32.dll")] public static extern IntPtr GetModuleHandle(string name);
 
     public const int WM_CLIPBOARDUPDATE = 0x031D;
-    public const int WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016, WM_SYSCOMMAND = 0x0112;
+    public const int WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016, WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
     public const uint MF_STRING = 0x0, MF_SEPARATOR = 0x800;
     [DllImport("user32.dll")] public static extern IntPtr GetSystemMenu(IntPtr hwnd, bool revert);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

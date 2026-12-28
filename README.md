@@ -72,8 +72,11 @@ start) with *Send a test alert* beside it, *Heartbeat*, a box for a healthchecks
 To update, get the newest scripts first (`git pull` in the folder, or download the ZIP
 again), then run `setup.bat`. It downloads the new app, and your machine downloads its
 new system and **upgrades in place**: your files, layers and the agents' work all stay. It
-closes and reopens the app to start on the new system. The old one stays in the boot menu
-until the new one has started properly, then it's removed to save space.
+closes and reopens the app to start on the new system, and waits until it has started properly.
+If it doesn't, setup puts the old app and the old system back by itself and says so; once it has,
+the old ones are removed to save space. You can close the window at any point of an update: it
+stays closed. With the keeper on, the update carries on the next time you open RaiGolmi; without
+it, run `setup.bat` again.
 
 ### The first start
 
