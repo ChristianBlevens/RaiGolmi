@@ -78,7 +78,7 @@ float4 draw(V v) : SV_Target { return float4(frame.Sample(pick, v.uv).rgb, 1); }
     long _viewSize;
 
     IntPtr _guestCursor, _blankCursor;
-    bool _cursorShown, _cursorSeen;
+    bool _cursorShown, _cursorSeen, _clipSaid;
 
     // The guest's screen size, for placing the pointer; 0 before the first frame.
     public int FrameWidth => _frameW;
@@ -195,8 +195,9 @@ float4 draw(V v) : SV_Target { return float4(frame.Sample(pick, v.uv).rgb, 1); }
         lock (_gate)
         {
             if (_viewBase == IntPtr.Zero) throw new InvalidOperationException("UpdateMap before any ScanoutMap");
-            Within("UpdateMap", x, y, w, h);
-            Upload(x, y, w, h, _viewBase + (nint)(y * _viewStride + x * 4), _viewStride);
+            // The map is on the screen only until a texture is: one left over from before shows nothing.
+            if (_frameIsTexture || !Clip("UpdateMap", ref x, ref y, ref w, ref h)) return;
+            Upload(x, y, w, h, _viewBase + (nint)((long)y * _viewStride + x * 4L), _viewStride);
         }
     }
 
@@ -216,10 +217,11 @@ float4 draw(V v) : SV_Target { return float4(frame.Sample(pick, v.uv).rgb, 1); }
         {
             if (_frame == null || _frameFormat != PixelFormat(pixman))
                 throw new InvalidOperationException($"Update in format 0x{pixman:x8} without a Scanout in it");
-            Within("Update", x, y, w, h);
             if (data.Length < (long)stride * (h - 1) + w * 4)
                 throw new InvalidOperationException($"Update of {w}x{h}, stride {stride}, came with {data.Length} bytes");
-            UploadBytes(x, y, w, h, stride, data);
+            int left = x, top = y;
+            if (!Clip("Update", ref x, ref y, ref w, ref h)) return;
+            UploadBytes(x, y, w, h, stride, data, (y - top) * stride + (x - left) * 4);
         }
     }
 
@@ -334,12 +336,30 @@ float4 draw(V v) : SV_Target { return float4(frame.Sample(pick, v.uv).rgb, 1); }
         _note($"the guest's screen is {w}x{h} ({f}{(flipped ? ", bottom-up" : "")})");
     }
 
-    // An update outside the frame would have the driver write past the texture and the copy
-    // read past what QEMU shared: an access violation that takes the process down unrecorded.
-    void Within(string what, int x, int y, int w, int h)
+    // Cut to the frame, false when none of it is inside: past it the driver would write outside
+    // the texture and the copy read outside what QEMU shared, an access violation that takes the
+    // process down unrecorded. QEMU sends such an update as the guest's screen changes size: damage
+    // it kept from the old size goes out against the new surface (ui/dbus-listener.c dbus_gl_refresh),
+    // which is a boot console of 1280x800 on any window smaller than that. What it covers inside
+    // the frame is the new surface's own pixels.
+    bool Clip(string what, ref int x, ref int y, ref int w, ref int h)
     {
-        if (x < 0 || y < 0 || w < 0 || h < 0 || x + w > _frameW || y + h > _frameH)
-            throw new InvalidOperationException($"{what} of {w}x{h} at {x},{y} lies outside the {_frameW}x{_frameH} frame");
+        var (ox, oy, ow, oh) = (x, y, w, h);
+        bool some = Cut(ref x, ref w, _frameW) & Cut(ref y, ref h, _frameH);
+        if (!_clipSaid && (x, y, w, h) != (ox, oy, ow, oh))
+        {
+            _clipSaid = true;
+            _note($"{what} of {ow}x{oh} at {ox},{oy} reaches outside the {_frameW}x{_frameH} frame: only what is inside is drawn (said once)");
+        }
+        return some;
+    }
+
+    static bool Cut(ref int at, ref int length, int limit)
+    {
+        long end = Math.Min((long)at + length, limit);
+        at = Math.Max(at, 0);
+        length = (int)Math.Max(end - at, 0);
+        return length > 0;
     }
 
     void DropFrame()
@@ -355,9 +375,9 @@ float4 draw(V v) : SV_Target { return float4(frame.Sample(pick, v.uv).rgb, 1); }
         Draw();
     }
 
-    unsafe void UploadBytes(int x, int y, int w, int h, int stride, byte[] data)
+    unsafe void UploadBytes(int x, int y, int w, int h, int stride, byte[] data, int from = 0)
     {
-        fixed (byte* p = data) Upload(x, y, w, h, (IntPtr)p, stride);
+        fixed (byte* p = data) Upload(x, y, w, h, (IntPtr)(p + from), stride);
     }
 
     void Draw()
