@@ -2054,6 +2054,12 @@ class Window : Form
         if (why == null && qemu.ExitCode != 0 && !poweredOff && !shutdownSent &&
             (lastStatus != null || recoveries > 0))
             why = "QEMU exited with code " + qemu.ExitCode;
+        // Closing the window is how a person stops the machine, so with the keeper on a guest that
+        // powered itself off (any command in it can) is started again: `closed` is the owner's
+        // decision, which neither the keeper nor the door ever undoes.
+        if (why == null && machine.Keeper != null && qemu.ExitCode == 0 && !poweredOff && !shutdownSent &&
+            !windowsEnding && (lastStatus != null || recoveries > 0))
+            why = "the guest powered itself off, with nobody having closed the window";
         if (why != null)
         {
             Note("stopped: " + why);
