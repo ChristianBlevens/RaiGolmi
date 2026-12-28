@@ -1537,50 +1537,98 @@ class Window : Form
 
     // Whether the keeper has been started again since it was last there.
     bool keeperRetried;
-    bool keeperAlerting;
+    // Minding awaits Docker and ntfy.sh, and the ticks meanwhile leave it alone.
+    bool keeperMinding;
     // Docker Desktop starting at sign-in takes a few minutes, and compose up starts a built
     // container in seconds. A keeper not there this long after compose finished was not started by it.
     static readonly TimeSpan KeeperRetry = TimeSpan.FromMinutes(10);
+    // Why Docker did not answer when last asked, or null, and when that was. Asked while the keeper
+    // looks there too: one in a session may go hours before its silence counts as absence.
+    string dockerDown;
+    DateTime dockerAsked = DateTime.MinValue;
+    static readonly TimeSpan DockerEvery = TimeSpan.FromMinutes(5);
+    // The times Docker Desktop was restarted since the keeper was last there, and the last of them.
+    int dockerRepairs;
+    DateTime dockerRepaired;
+    // The first restart is Docker Desktop's alone, the second WSL's too. After that a person is
+    // told, and the second is repeated this far apart, as it stops whatever else runs in WSL.
+    const int DockerRepairs = 2;
+    static readonly TimeSpan DockerRepairEvery = TimeSpan.FromHours(1);
 
-    // On the window's thread, each Watch tick while the keeper setting is on: a keeper that is not
-    // there (Docker Desktop not running, its container failing) is started again; one still not
-    // there after that is the person's to fix, and they are told once, until it has been back.
+    // On the window's thread, each Watch tick while the keeper setting is on.
     async void MindKeeper()
     {
-        if (machine.Keeper == null || exited || keeperAlerting)
+        if (machine.Keeper == null || exited || keeperMinding)
             return;
         DeliverKeeper();
-        string absence = Keeper.Absence();
+        keeperMinding = true;
         try
         {
-            if (absence == null)
-            {
-                keeperRetried = false;
-                if (Keeper.AbsentAlertSent)
-                {
-                    Keeper.AbsentAlertSent = false;
-                    Note("keeper: it is there again");
-                }
-                return;
-            }
-            if (Keeper.ComposedWithin(KeeperRetry))
-                return;
-            if (keeperRetried && !Keeper.AbsentAlertSent)
-            {
-                keeperAlerting = true;
-                bool taken = await Alert("RaiGolmi needs you", RestartThePc + " The keeper, the helper " +
-                                         "outside RaiGolmi that repairs it, is not running: " + absence +
-                                         ". Docker Desktop may not have started.");
-                keeperAlerting = false;
-                if (taken)
-                    Keeper.AbsentAlertSent = true;
-            }
+            await TryKeeper();
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
-            keeperAlerting = false;
             Note("keeper: whether its alert was sent could not be kept: " + e.Message);
         }
+        finally
+        {
+            keeperMinding = false;
+        }
+    }
+
+    // A keeper that is not there is started again. One still not there after that has either no
+    // Docker, which is restarted (Keeper.RepairDocker), or a container that fails; what neither
+    // brings back is the person's to fix, and they are told once, until it has been back.
+    async System.Threading.Tasks.Task TryKeeper()
+    {
+        string absence = Keeper.Absence();
+        bool due = !Keeper.ComposedWithin(KeeperRetry);
+        if (due && (absence != null || dockerDown != null || DateTime.UtcNow - dockerAsked >= DockerEvery))
+        {
+            dockerDown = await System.Threading.Tasks.Task.Run(Keeper.DockerDown);
+            dockerAsked = DateTime.UtcNow;
+            if (machine.Keeper == null || exited)
+                return;
+        }
+        absence = absence ?? dockerDown;
+        if (absence == null)
+        {
+            keeperRetried = false;
+            dockerRepairs = 0;
+            if (Keeper.AbsentAlertSent)
+            {
+                Keeper.AbsentAlertSent = false;
+                Note("keeper: it is there again");
+            }
+            return;
+        }
+        if (!due)
+            return;
+        bool alert = keeperRetried;
+        if (keeperRetried && dockerDown != null)
+        {
+            if (dockerRepairs < DockerRepairs || DateTime.UtcNow - dockerRepaired >= DockerRepairEvery)
+            {
+                bool wsl = dockerRepairs > 0;
+                Note("keeper: Docker does not answer (" + dockerDown + "), so Docker Desktop is restarted" +
+                     (wsl ? ", and WSL with it" : ""));
+                if (dockerRepairs == 0)
+                    await System.Threading.Tasks.Task.Run(() => Keeper.KeepDockerLogs(Note));
+                dockerDown = await System.Threading.Tasks.Task.Run(() => Keeper.RepairDocker(wsl, Note));
+                dockerRepairs++;
+                dockerRepaired = DateTime.UtcNow;
+                Note("keeper: " + (dockerDown == null ? "Docker answers again" :
+                                   "Docker still does not answer: " + dockerDown));
+            }
+            alert = dockerDown != null && dockerRepairs >= DockerRepairs;
+        }
+        if (machine.Keeper == null || exited)
+            return;
+        if (alert && !Keeper.AbsentAlertSent &&
+            await Alert("RaiGolmi needs you", RestartThePc + " The keeper, the helper outside RaiGolmi that " +
+                        "repairs it, is not running: " + (dockerDown == null ? absence :
+                        "Docker Desktop does not start, and restarting it did not help: " + dockerDown)))
+            Keeper.AbsentAlertSent = true;
         if (machine.Keeper == null || exited)
             return;
         Note("keeper: not there (" + absence + "), so it is started again");
@@ -2851,31 +2899,195 @@ sealed class Keeper
 
     // --- Docker --------------------------------------------------------------------------------
 
-    // Why Docker cannot run the keeper, in plain words, or null when it can. `docker version`
-    // asks the engine as well as the command, so it fails while Docker Desktop is not running.
+    // Why Docker cannot run the keeper, in plain words, or null when it can.
     public static string DockerRefusal()
     {
-        Ssh.Result r;
-        try
-        {
-            r = Ssh.Finish(Process.Start(Docker("version")));
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
+        string down = DockerDown();
+        if (down == null)
+            return null;
+        if (down == NoDocker)
             return "The keeper needs Docker Desktop, and it is not installed (Windows has no docker " +
                    "command). Install Docker Desktop from docker.com, start it, set it to start when " +
                    "you sign in, then turn the keeper on again.";
-        }
-        if (r.Code == 0)
-            return null;
         return "The keeper needs Docker Desktop running, and it is not answering. Start Docker " +
-               "Desktop, set it to start when you sign in, then turn the keeper on again.\n\n" +
-               "docker version said: " + (r.Err.Length > 0 ? r.Err : r.Out.Trim());
+               "Desktop, set it to start when you sign in, then turn the keeper on again.\n\n" + down;
     }
 
-    static ProcessStartInfo Docker(string arguments)
+    const string NoDocker = "Windows has no docker command";
+
+    // Why the engine does not answer, or null when it does. `docker version` asks the engine as
+    // well as the command, and waits without end on one that is stuck.
+    public static string DockerDown()
     {
-        var info = new ProcessStartInfo("docker", arguments);
+        try
+        {
+            var (code, said) = Run(Docker("version"), TimeSpan.FromMinutes(1));
+            return code == 0 ? null : "docker version " + Ended(code) + ": " + said;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return NoDocker;
+        }
+    }
+
+    static string Ended(int? code)
+    {
+        return code == null ? "did not finish" : "exited with code " + code;
+    }
+
+    // One command to its end, or killed at `most` with a null code. What it said is on one line. A
+    // program it left running may hold its output open, so that is not waited on for long.
+    static (int? Code, string Said) Run(ProcessStartInfo info, TimeSpan most)
+    {
+        using (Process p = Process.Start(info))
+        {
+            var said = new[] { p.StandardError.ReadToEndAsync(), p.StandardOutput.ReadToEndAsync() };
+            bool ended = p.WaitForExit((int)most.TotalMilliseconds);
+            string killed = ended ? "" : Kill(p) + " ";
+            System.Threading.Tasks.Task.WaitAll(said, 5000);
+            string text = killed + string.Join(" ", said.Where(t => t.IsCompletedSuccessfully).Select(t => t.Result));
+            return (ended ? p.ExitCode : (int?)null,
+                    string.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries)));
+        }
+    }
+
+    // A program and what it started, ended. One Windows will not end is left running, as raised
+    // here it would end this launcher, and the machine with it. What came of it, in words.
+    static string Kill(Process p)
+    {
+        try
+        {
+            p.Kill(true);
+            return "it was ended";
+        }
+        catch (Exception e) when (e is InvalidOperationException || e is AggregateException ||
+                                  e is System.ComponentModel.Win32Exception)
+        {
+            return "it could not be ended: " + e.Message;
+        }
+    }
+
+    // Docker Desktop.exe two folders above the docker command on the PATH (resources\bin), which
+    // holds wherever it was installed; null when it is not there.
+    static string DockerDesktop()
+    {
+        foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        {
+            string bin = folder.Trim().Trim('"');
+            if (bin.Length == 0 || !File.Exists(Path.Combine(bin, "docker.exe")))
+                continue;
+            string exe = Path.GetFullPath(Path.Combine(bin, "..", "..", "Docker Desktop.exe"));
+            if (File.Exists(exe))
+                return exe;
+        }
+        return null;
+    }
+
+    // Docker Desktop stopped and started, with `wsl --shutdown` between when `wsl`: its engine runs
+    // in WSL, whose virtual machine can be what is stuck. The machine's QEMU is not in WSL, so
+    // neither reaches it or its disk. Why Docker still does not answer, or null once it does.
+    // Takes minutes; for a thread of its own.
+    public static string RepairDocker(bool wsl, Action<string> note)
+    {
+        // Found before anything is stopped: what could not be started again is left as it is.
+        string desktop = DockerDesktop();
+        if (desktop == null)
+            return "Docker Desktop.exe is not beside the docker command, so it was not restarted";
+        try
+        {
+            var (code, said) = Run(Docker("desktop stop --force"), TimeSpan.FromMinutes(2));
+            note("keeper: docker desktop stop --force " + Ended(code) + ": " + said);
+            EndDockerDesktop(note);
+            if (wsl)
+            {
+                ProcessStartInfo info = Captured(Path.Combine(Environment.SystemDirectory, "wsl.exe"), "--shutdown");
+                info.Environment["WSL_UTF8"] = "1";     // UTF-16 without it
+                (code, said) = Run(info, TimeSpan.FromMinutes(2));
+                note("keeper: wsl --shutdown " + Ended(code) + ": " + said);
+            }
+            // Through the shell, so it inherits none of this program's handles.
+            Process.Start(new ProcessStartInfo(desktop) { UseShellExecute = true })?.Dispose();
+            note("keeper: started " + desktop);
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            return "Docker Desktop could not be restarted: " + e.Message;
+        }
+        DateTime until = DateTime.UtcNow + DockerStarts;
+        string down;
+        while ((down = DockerDown()) != null && DateTime.UtcNow < until)
+            Thread.Sleep(10000);
+        return down;
+    }
+
+    // What a Docker Desktop start is given before it counts as failed.
+    static readonly TimeSpan DockerStarts = TimeSpan.FromMinutes(5);
+
+    // Docker Desktop's processes that its own stop left, in this sign-in alone. Its Windows service
+    // (com.docker.service) runs outside it.
+    static void EndDockerDesktop(Action<string> note)
+    {
+        int session;
+        using (Process self = Process.GetCurrentProcess())
+            session = self.SessionId;
+        foreach (Process p in Process.GetProcesses())
+            using (p)
+            {
+                string name = p.ProcessName;
+                if (name != "Docker Desktop" && !name.StartsWith("com.docker.", StringComparison.Ordinal))
+                    continue;
+                try
+                {
+                    if (p.SessionId != session)
+                        continue;
+                    p.Kill();
+                    note("keeper: ended " + name + " (" + p.Id + "), " +
+                         (p.WaitForExit(10000) ? "which stop had left" : "and it is still there"));
+                }
+                catch (InvalidOperationException)
+                {
+                    // It ended by itself.
+                }
+                catch (System.ComponentModel.Win32Exception e)
+                {
+                    note("keeper: " + name + " could not be ended: " + e.Message);
+                }
+            }
+    }
+
+    // The end of each of Docker Desktop's own logs, put where the keeper can read them: they say
+    // why it failed, and Docker goes on writing over them.
+    public static void KeepDockerLogs(Action<string> note)
+    {
+        const int most = 1 << 20;
+        string logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                   "Docker", "log");
+        try
+        {
+            string kept = Path.Combine(Outbox, "docker.run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            foreach (string log in Directory.GetFiles(logs, "*.log", SearchOption.AllDirectories))
+                using (var from = new FileStream(log, FileMode.Open, FileAccess.Read,
+                                                 FileShare.ReadWrite | FileShare.Delete))
+                {
+                    string to = Path.Combine(kept, Path.GetRelativePath(logs, log));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    from.Seek(-Math.Min(most, from.Length), SeekOrigin.End);
+                    using (var file = File.Create(to))
+                        from.CopyTo(file);
+                }
+            note("keeper: Docker Desktop's logs are kept in " + kept);
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        {
+            note("keeper: Docker Desktop's logs could not all be kept: " + e.Message);
+        }
+    }
+
+    static ProcessStartInfo Docker(string arguments) { return Captured("docker", arguments); }
+
+    static ProcessStartInfo Captured(string program, string arguments)
+    {
+        var info = new ProcessStartInfo(program, arguments);
         info.UseShellExecute = false;
         info.CreateNoWindow = true;
         info.RedirectStandardOutput = true;
@@ -2884,6 +3096,10 @@ sealed class Keeper
         info.StandardErrorEncoding = Encoding.UTF8;
         return info;
     }
+
+    // Far past the image's first build. One stuck on an engine that does not answer would
+    // otherwise hold off everything that waits for it (ComposedWithin).
+    static readonly TimeSpan ComposeMost = TimeSpan.FromHours(1);
 
     // Compose runs now, and when the last one finished.
     static int composing;
@@ -2918,6 +3134,11 @@ sealed class Keeper
                     p.Start();
                     p.BeginOutputReadLine();
                     p.BeginErrorReadLine();
+                    if (!p.WaitForExit((int)ComposeMost.TotalMilliseconds))
+                    {
+                        note("keeper: docker compose " + arguments + " did not finish in an hour; " + Kill(p));
+                        return;
+                    }
                     p.WaitForExit();
                     note("keeper: docker compose " + arguments + " exited with code " + p.ExitCode);
                 }
