@@ -693,7 +693,7 @@ class Window : Form
             ApplySetting(machine.Settings.ApplyKeeperDoor);
             Note("keeper: the launcher before this one left " + (machine.Keeper.Left ?? "no launcher.json"));
             TellKeeper();
-            Keeper.Compose("up -d", Note);
+            Keeper.Compose("up -d", Note, true);
         }
         if (machine.NoSound != null)
             Warn(machine.NoSound);
@@ -3266,14 +3266,54 @@ sealed class Keeper
                 (code, said) = Run(info, TimeSpan.FromMinutes(2));
                 note("keeper: wsl --shutdown " + Ended(code) + ": " + said);
             }
-            // Through the shell, so it inherits none of this program's handles.
-            Process.Start(new ProcessStartInfo(desktop) { UseShellExecute = true })?.Dispose();
-            note("keeper: started " + desktop);
+            LaunchDocker(desktop, note);
         }
         catch (System.ComponentModel.Win32Exception e)
         {
             return "Docker Desktop could not be restarted: " + e.Message;
         }
+        return AwaitDocker();
+    }
+
+    // Through the shell, so it inherits none of this program's handles.
+    static void LaunchDocker(string desktop, Action<string> note)
+    {
+        Process.Start(new ProcessStartInfo(desktop) { UseShellExecute = true })?.Dispose();
+        note("keeper: started " + desktop);
+    }
+
+    // Docker Desktop up for a launcher that has just opened, when it does not answer: after Windows
+    // restarts it starts by itself only if its owner has it do so. One that is starting is waited on,
+    // and one that does not come up is RepairDocker's.
+    static void StartDocker(Action<string> note)
+    {
+        string down = DockerDown();
+        if (down == null)
+            return;
+        note("keeper: Docker does not answer yet: " + down);
+        string desktop = DockerDesktop();
+        if (desktop == null)
+            return;
+        Process[] running = Process.GetProcessesByName("Docker Desktop");
+        foreach (Process p in running)
+            p.Dispose();
+        try
+        {
+            if (running.Length == 0)
+                LaunchDocker(desktop, note);
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            note("keeper: Docker Desktop could not be started: " + e.Message);
+            return;
+        }
+        down = AwaitDocker();
+        note("keeper: " + (down == null ? "Docker answers" : "Docker still does not answer: " + down));
+    }
+
+    // Why Docker does not answer after the time a start is given, or null once it does.
+    static string AwaitDocker()
+    {
         DateTime until = DateTime.UtcNow + DockerStarts;
         string down;
         while ((down = DockerDown()) != null && DateTime.UtcNow < until)
@@ -3373,16 +3413,19 @@ sealed class Keeper
     }
 
     // docker compose on the keeper's compose.yml, on a thread of its own: the image's first build
-    // takes minutes. What it prints goes to `note`, and how it ended.
-    public static void Compose(string arguments, Action<string> note)
+    // takes minutes. What it prints goes to `note`, and how it ended. `startDocker`: Docker Desktop
+    // is started first when it is not up.
+    public static void Compose(string arguments, Action<string> note, bool startDocker = false)
     {
         string command = "compose -f " + Ssh.Quote(ComposeFile) + " " + arguments;
         Interlocked.Increment(ref composing);
         new Thread(() =>
         {
-            note("keeper: docker " + command);
             try
             {
+                if (startDocker)
+                    StartDocker(note);
+                note("keeper: docker " + command);
                 using (var p = new Process { StartInfo = Docker(command) })
                 {
                     DataReceivedEventHandler said = (sender, e) =>

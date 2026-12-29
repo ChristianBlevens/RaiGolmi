@@ -477,7 +477,7 @@ row, each within half an hour of the last, it stops, says why, and only then sen
 Desktop installed, running, and set to *Start when you sign in*). RaiGolmi then starts the
 keeper: a Claude Code agent in the `raigolmi-keeper` container, outside the machine, that
 notices when the machine cannot recover itself, fixes RaiGolmi, and asks the window to start,
-restart or upgrade it. While Docker does not answer, the window restarts Docker Desktop, then WSL
+restart or upgrade it. RaiGolmi starts Docker Desktop when it opens and finds it not running. While Docker does not answer, the window restarts Docker Desktop, then WSL
 with it (`wsl --shutdown`, which stops anything else you run in WSL), and only then alerts you. RaiGolmi is checked
 at every sign-in, and every five minutes after it by a scheduled task, *RaiGolmi keeper door*, and
 reopened if it should be running and is not (after Windows restarted, say). One you closed stays closed.
