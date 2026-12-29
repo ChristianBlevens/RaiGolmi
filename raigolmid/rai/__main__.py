@@ -1466,18 +1466,24 @@ def cmd_diagnose(args) -> int:
 
 def cmd_keeper(args) -> int:
     """The keeper's verbs, run by it over ssh from outside the VM (`raigolmid/faults.py`):
-    its JSON answer on stdout. `status` alone is for anybody: it reads, and the others say the
-    keeper is there."""
+    its JSON answer on stdout. `status` is for anybody; `restarting` is the launcher's and
+    `undone` is setup's."""
     client = _client()
     if args.verb == "seen":
         result = client.call("keeper_seen", busy_seconds=args.busy)
     elif args.verb == "take":
         result = client.call("keeper_take", id=args.id, busy_seconds=args.busy)
     elif args.verb == "status":
-        _print(client.call("keeper_status", id=args.id, notes=args.notes))
+        _print(client.call("keeper_status", id=args.id, notes=args.notes,
+                           session_id=args.session, turns=args.turns, before=args.before))
         return 0
     elif args.verb == "report":
-        result = client.call("keeper_report", report=args.report)
+        result = client.call("keeper_report", report=args.report or sys.stdin.read())
+    elif args.verb == "waiting":
+        result = client.call("keeper_waiting")
+    elif args.verb == "undone":
+        result = client.call("keeper_undone", release=args.release, back_on=args.back_on,
+                             why=args.why)
     elif args.verb == "note":
         result = client.call("keeper_note", id=args.id, text=args.text)
     elif args.verb == "notes":
@@ -1641,6 +1647,15 @@ def build_parser() -> argparse.ArgumentParser:
                          "itself, and everything filed for it")
     v.add_argument("id", nargs="?", help="one fault or feature, with its notes")
     v.add_argument("--notes", type=int, default=20, help="how many of its latest notes")
+    v.add_argument("--session", help="that session's transcript instead: its id, or latest")
+    v.add_argument("--turns", type=int, default=20, help="how many of its entries")
+    v.add_argument("--before", type=int, help="the entries before this one, not the last")
+    verbs.add_parser("waiting", help="the keeper's: the faults waiting, with the machine tab's "
+                     "notes it has not read")
+    v = verbs.add_parser("undone", help="setup's: an upgrade it went back from")
+    v.add_argument("release")
+    v.add_argument("back_on")
+    v.add_argument("why")
     v = verbs.add_parser("seen", help="the keeper's: it looked; the faults waiting, and the plan")
     v.add_argument("--busy", type=float, default=0,
                    help="seconds it may not look again for: a session")
@@ -1651,8 +1666,9 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("id")
     v.add_argument("verdict", choices=["fixed", "not_fixed", "deferred"])
     v.add_argument("words", nargs="?", default="")
-    v = verbs.add_parser("report", help="the keeper's: its state, release and session, as JSON")
-    v.add_argument("report")
+    v = verbs.add_parser("report", help="the keeper's: its state, release and session, as JSON, "
+                         "on stdin when not given")
+    v.add_argument("report", nargs="?")
     v = verbs.add_parser("note", help="the keeper's: a note on a fault, to the machine tab")
     v.add_argument("id")
     v.add_argument("text")

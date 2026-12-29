@@ -141,6 +141,11 @@ class Paths:
         return self.state / "keeper.json"
 
     @property
+    def keeper_sessions(self) -> Path:
+        """The transcripts the keeper sent of its sessions (`keeper_sessions.py`)."""
+        return self.state / "keeper-sessions"
+
+    @property
     def budget_asks(self) -> Path:
         """The bodies whose tabs were asked to set a budget (`budgets.py`)."""
         return self.state / "budget-asks.json"

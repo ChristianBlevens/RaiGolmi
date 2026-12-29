@@ -34,7 +34,7 @@ from .catalog import CatalogError
 from .history import History, HistoryError
 from .messages import MessageError
 from .docwrite import DocumentError
-from .faults import KEEPER, MACHINE, NOTES_SHOWN, Faults
+from .faults import KEEPER, MACHINE, NOTES_SHOWN, SESSION_TURNS, Faults
 from .library import Library
 from .questions import PERMISSIONS_ABSENT, QuestionError, Questions, parse_permissions
 from .registry import RegistryError
@@ -121,7 +121,12 @@ def build_methods(session: Session, events: EventLog, questions: Questions,
         "keeper_note": lambda id, text: faults.note(id, KEEPER, text),
         "keeper_notes": lambda id, read=0: faults.read(id, MACHINE, read),
         # The machine tab's `keeper`, for the user's terminal: read, and no look of the keeper's.
-        "keeper_status": lambda id=None, notes=NOTES_SHOWN: faults.view(time.time(), id, notes),
+        "keeper_status": lambda id=None, notes=NOTES_SHOWN, session_id=None, turns=SESSION_TURNS,
+            before=None: faults.view(time.time(), id, notes, session_id, turns, before),
+        # What waits, read before a session restarts the machine, and no look of the keeper's.
+        "keeper_waiting": lambda: {"faults": faults.waiting()},
+        # Setup's, once it has gone back from an upgrade (common.ps1 Undo-Upgrade).
+        "keeper_undone": lambda release, back_on, why: faults.undone(release, back_on, why),
         # The launcher's, before the keeper's upgrade restarts the machine (`jobs.py`).
         "keeper_restarting": lambda cause: session.jobs.restarting(cause),
         "version": lambda: {"protocol": PROTOCOL_VERSION, "epoch": session.epoch},

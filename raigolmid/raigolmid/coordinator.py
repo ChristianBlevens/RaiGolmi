@@ -11,9 +11,9 @@ carries `deliver`, which its channel holds until its turn ends (`channel.py`):
   tab answers with `answer_question`; the same for a tab handed over while asking, and, when a
   machine tab opens, everything it has not heard because it was not there to hear it;
 - the keeper's answer to a fault in RaiGolmi the machine tab filed with `report_fault`
-  (`faults.py`), so it resumes the tabs it paused for it; before that, that the keeper took it
-  and each note its session sends; and, once each, that no keeper is reachable and that one is
-  again.
+  (`faults.py`), so it resumes the tabs it paused for it and, of a fix, accepts it or sends it
+  back; before that, that the keeper took it and each note its session sends; and, once each,
+  that no keeper is reachable and that one is again, and that an upgrade was undone.
 
 The machine tab's own verbs (`methods`) are refused to every other tab: the views of a
 managed tab, a directive sent to one, and a fresh conversation for it.
@@ -77,8 +77,8 @@ from typing import TYPE_CHECKING, Any, Callable
 from . import api, documents, history, limits, machinecopy
 from .channel import DIRECTED, KEEPER_NOTE, Channels, HandedOn, Message
 from .events import Event, EventLog
-from .faults import (KEEPER, MACHINE, NOTES_SHOWN, Faults, answer_message, liveness_message,
-                     note_message, stranded_message, taken_message)
+from .faults import (KEEPER, MACHINE, NOTES_SHOWN, SESSION_TURNS, Faults, answer_message, liveness_message,
+                     note_message, stranded_message, taken_message, undone_message)
 from .intent import Run, TabIntent
 from .library import Library, run_id, save_from_tab
 from .questions import PERMISSIONS_ABSENT, Questions, parse_permissions
@@ -467,6 +467,9 @@ class Coordinator:
         if event.type == "fault.noted":
             self._tell_notes()
             return
+        if event.type == "machine.upgrade_undone":
+            self._tell_undone()
+            return
         if event.type == "channel.heard" and event.data["cause"] == REPORT_ASKED:
             self.session.report_asked()
             return
@@ -547,7 +550,9 @@ class Coordinator:
         if run is not None and run.ended is not None:
             self._ask_report()
         self._tell_notes()
-        for fault in self.faults.untold():
+        self._tell_undone()
+        machine = self.session.intent.machine_tab()
+        for fault in () if machine is None else self.faults.untold(machine.tab_id):
             self._fault_answered(fault)
 
     def _turn(self, event: Event) -> None:
@@ -879,7 +884,7 @@ class Coordinator:
         """The keeper's answer to a fault the machine tab reported (`faults.py`)."""
         machine = self.session.intent.machine_tab()
         self._to_machine(fault["id"], "coordinator.fault_answered", answer_message(fault),
-                         why="fault", verdict=fault["status"])
+                         why="fault", verdict=fault["status"], standing=f"answer {fault['id']}")
         if machine is not None:
             self.faults.told(fault["id"], machine.tab_id)
 
@@ -891,6 +896,14 @@ class Coordinator:
             self._to_machine(fault["id"], KEEPER_NOTE, note_message(fault, note), why="fault",
                              note=str(note["n"]))
             self.faults.read(fault["id"], KEEPER, note["n"])
+
+    def _tell_undone(self) -> None:
+        undone = self.faults.untold_undone()
+        if undone is None or self.session.intent.machine_tab() is None:
+            return
+        self._to_machine("upgrade", "coordinator.upgrade_undone", undone_message(undone),
+                         why="upgrade")
+        self.faults.told_undone()
 
     def _tell_liveness(self, now: float) -> None:
         if self.session.intent.machine_tab() is None:
@@ -990,15 +1003,34 @@ def methods(session: "Session", questions: Questions, channels: Channels,
             f"Filed, but no keeper is reachable ({when}): tell the owner. A keeper that comes "
             "back takes it, and you are told its answer.")}
 
-    def keeper(id: str | None = None, notes: int = NOTES_SHOWN) -> dict[str, Any]:
-        return Faults(session.paths, session.events).view(time.time(), id, notes)
+    def keeper(id: str | None = None, notes: int = NOTES_SHOWN, session_id: str | None = None,
+               turns: int = SESSION_TURNS, before: int | None = None) -> dict[str, Any]:
+        return Faults(session.paths, session.events).view(time.time(), id, notes, session_id,
+                                                          turns, before)
 
-    def fault_note(id: str, text: str) -> dict[str, Any]:
-        """The machine tab's word to the keeper on something it filed (`faults.py`)."""
+    def keeper_accept(id: str, seen: str) -> dict[str, Any]:
+        Faults(session.paths, session.events).accept(id, seen)
+        return {"id": id, "status": "fixed"}
+
+    def keeper_send_back(id: str, evidence: str) -> dict[str, Any]:
         store = Faults(session.paths, session.events)
+        store.send_back(id, evidence)
+        reachable, when = store.keeper_reachable(time.time())
+        if not reachable:
+            store.told_stranded(id, caller)    # this answer is the telling
+        return {"id": id, "status": "open", "keeper": "reachable" if reachable else "unreachable",
+                "next": f"Open again; {when}. Its next session on it starts from your evidence, "
+                        "and you are told its answer."}
+
+    def keeper_direct(text: str, id: str | None = None) -> dict[str, Any]:
+        """The machine tab's word to the keeper on something it filed (`faults.py`), or on
+        what its running session is on."""
+        store = Faults(session.paths, session.events)
+        if id is None:
+            id = store.running_on(time.time())
         note = store.note(id, MACHINE, text)
         reachable, when = store.keeper_reachable(time.time())
-        reads = ("its session reads it between steps, and before it restarts the machine"
+        reads = ("its session is handed it at its next tool call, seconds from now"
                  if store.get(id)["status"] == "taken" else "it is read when the keeper takes it")
         return {"fault": id, "note": note["n"],
                 "keeper": "reachable" if reachable else "unreachable",
@@ -1022,7 +1054,9 @@ def methods(session: "Session", questions: Questions, channels: Channels,
         ("report_fault", report_fault),
         ("request_feature", request_feature),
         ("keeper", keeper),
-        ("fault_note", fault_note),
+        ("keeper_accept", keeper_accept),
+        ("keeper_send_back", keeper_send_back),
+        ("keeper_direct", keeper_direct),
         # `rai claude-update`'s; the caller is mid-turn, so it moves as that turn ends.
         ("update_claude_code", lambda pinned=False: session.update_claude_code(pinned)),
         ("export_machine", lambda: export_machine(session)),

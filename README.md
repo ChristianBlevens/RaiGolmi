@@ -495,7 +495,9 @@ each repair's log and notes in `sessions\`); it can change a setting in `state\s
 restart the window to apply it. A repair is reopened in its terminal with the `resume` command
 `keeper.json` records for it. Inside the machine, `rai keeper status` says when the keeper last
 looked, what it is doing and everything filed for it; the machine tab reads the same, is told when
-no keeper is reachable, and trades notes with it while it works.
+no keeper is reachable, and manages it as it does a tab: it reads each session's transcript,
+steers the one running, and accepts a fix once it has seen it hold on this machine, or sends it
+back.
 
 ### Files and clipboard on Windows
 

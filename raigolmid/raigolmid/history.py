@@ -205,6 +205,12 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
         f"the machine is to restart: {e.data['cause']}; new jobs wait until it is back"
         + (f", and the restart waits for {', '.join(e.data['running'])} to end"
            if e.data["running"] else "")),
+    "machine.upgrade_undone": lambda e: (
+        f"the upgrade to release {e.data['release']} was undone: {e.data['why']}; the machine is "
+        f"back on release {e.data['back_on']}"),
+    "fault.accepted": lambda e: f"the machine tab accepted {e.data['id']}: {e.data['seen']}",
+    "fault.sent_back": lambda e: (f"the machine tab sent {e.data['id']} back to the keeper: "
+                                  f"{e.data['evidence']}"),
     "machine.restarted": lambda e: (
         f"the machine restarted: {e.data['cause']}" if e.data["cause"] is not None else
         "the machine restarted, shut down cleanly with no restart planned: closed, or "

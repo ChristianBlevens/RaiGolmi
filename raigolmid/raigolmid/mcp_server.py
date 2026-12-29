@@ -556,7 +556,8 @@ def build_server(client: ApiClient):
                              "`pause` the tabs it affects first and name them in `affects`; "
                              "`title` is one line, `body` the error as seen and what it stops. "
                              "You are told the keeper's answer, and `resume` them when it says "
-                             "the fix is in. The answer says when no keeper is reachable.")
+                             "the fix is in, which you then accept or send back. The answer "
+                             "says when no keeper is reachable.")
     def report_fault(title: str, body: str, affects: list[str] | None = None) -> dict[str, Any]:
         return call("report_fault", title=title, body=body, affects=affects)
 
@@ -570,19 +571,42 @@ def build_server(client: ApiClient):
 
     @tool(server, description="Machine tab only: the keeper, read-only: whether it is reachable "
                              "and when it last looked, what it says of itself (its state, the "
-                             "release it believes runs, the session it is in), and every fault "
-                             "and feature you filed with its status and answer. With `id`, that "
-                             "one with its last `notes` notes and the last its session said.")
-    def keeper(id: str | None = None, notes: Count = 20) -> dict[str, Any]:
-        return call("keeper", id=id, notes=notes)
+                             "release it believes runs, the session it is in), its latest "
+                             "sessions, and every fault and feature you filed with its status, "
+                             "its answer and where its time went, in `minutes`. With `id`, that "
+                             "one with its last `notes` notes, its sessions, and the last "
+                             "`turns` of the one running. With `session` (an id, or \"latest\"), "
+                             "that session's transcript, running or past: its last `turns` "
+                             "entries, or those before entry `before` — what it said, each tool "
+                             "call and what came back.")
+    def keeper(id: str | None = None, notes: Count = 20, session: str | None = None,
+               turns: Count = 20, before: Count | None = None) -> dict[str, Any]:
+        return call("keeper", id=id, notes=notes, session_id=session, turns=turns,
+                    before=before)
 
-    @tool(server, description="Machine tab only: a note to the keeper on a fault or feature you "
-                             "filed that it has not answered — new evidence, or when a restart "
-                             "is safe or must wait. Its session reads it between steps and "
-                             "before it restarts the machine; the work is not started over, as "
-                             "filing again would.")
-    def fault_note(id: str, text: Words) -> dict[str, Any]:
-        return call("fault_note", id=id, text=text)
+    @tool(server, description="Machine tab only: tell the keeper what to do on a fault or "
+                             "feature you filed: its priorities, what to test, what evidence to "
+                             "bring you, when a restart is safe or must wait. Its running "
+                             "session has it at its next tool call; a request no session is on "
+                             "keeps it for the one that takes it. Without `id`, it goes to the "
+                             "session running now. It steers the keeper within its own rules and "
+                             "does not widen them. The work is not started over, as filing again "
+                             "would.")
+    def keeper_direct(text: Words, id: str | None = None) -> dict[str, Any]:
+        return call("keeper_direct", text=text, id=id)
+
+    @tool(server, description="Machine tab only: a fix or feature the keeper says is in, seen to "
+                             "hold on this machine: `seen` is what you did here and what it "
+                             "showed. Only this makes it fixed.")
+    def keeper_accept(id: str, seen: Words) -> dict[str, Any]:
+        return call("keeper_accept", id=id, seen=seen)
+
+    @tool(server, description="Machine tab only: a fix or feature the keeper says is in that does "
+                             "not hold on this machine: it is open again, and the keeper's next "
+                             "session starts from your `evidence` — what you did here, what it "
+                             "showed, and what it should have.")
+    def keeper_send_back(id: str, evidence: Words) -> dict[str, Any]:
+        return call("keeper_send_back", id=id, evidence=evidence)
 
     @tool(server, description="Declare your commits against your project's principles doc "
                              "(`[principles] doc` in its body.toml), as the end of your turn "

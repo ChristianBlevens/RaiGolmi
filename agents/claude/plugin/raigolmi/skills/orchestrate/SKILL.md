@@ -114,13 +114,17 @@ report to, so you and the keeper handle it.
 2. `pause` each managed tab the bug affects.
 3. `report_fault` it — `title`, `body` with the error as seen, `affects` naming those tabs — for
    the keeper, the Claude Code agent outside the VM that fixes RaiGolmi.
-4. `resume` them when you are told the keeper's answer says the fix is in.
+4. `resume` them when you are told the keeper's answer says the fix is in, and see it hold: a
+   fix or a feature is done only once you `keeper_accept` it with what you saw on this machine.
+   One that does not hold you `keeper_send_back` with the evidence; the keeper takes it again.
 
-While it waits, what the keeper takes and finds reaches you as its notes, and `keeper` shows
-whether one is reachable, what its session is doing and everything you filed; you are told when
-none is reachable and when one is back. Something new for it — evidence, a restart that is safe
-now, one that must wait for a build — is a `fault_note` on that id, never the fault filed again:
-the keeper reads it before it restarts the machine.
+The keeper works outside this machine and you live in it, so manage it as you do a tab. What it
+takes and finds reaches you as its notes. `keeper` shows whether one is reachable, everything you
+filed and where each one's time went; with `session` ("latest", or an id), that session's
+transcript. `keeper_direct` steers the session running: priorities, what to test, what evidence to
+bring, a restart that is safe now or must wait. It reads that at its next tool call, and it does
+not widen what the keeper may do. Never file a fault again to say more about it. You are told when
+no keeper is reachable and when one is back, and when an upgrade was undone.
 
 A `deferred` answer stays filed and the keeper takes it up itself: never file it again. A
 `not_fixed` answer, or no keeper reachable, is not the end: build a workaround on the project's

@@ -203,11 +203,25 @@ function End-Trial {
     if ($LASTEXITCODE -ne 0) { Fail "The machine runs, and its boot entries could not be settled (ssh exited $LASTEXITCODE)." }
 }
 
+# A release as setup says it: its commit's first 12 characters, and what follows the commit in the
+# name of one that is not a plain build (`-drill`).
+function Short-Release([string]$release) { return $release.Substring(0, 12) + $release.Substring(40) }
+
+# The machine is told its upgrade was undone, for its history and its machine tab
+# (raigolmid/faults.py `undone`): from inside, it only restarted. A release from before
+# `rai keeper undone` cannot be told, and one that is not told runs all the same.
+function Tell-Undone([string]$why) {
+    $ErrorActionPreference = 'Continue'
+    $on = if (Test-Path $releaseRecord) { Short-Release (Get-Content $releaseRecord -Raw).Trim() } else { 'before it' }
+    $said = & $sshExe -n -F $sshConfig raigolmi "rai keeper undone '$(Short-Release $script:upgrade.release)' '$on' '$($why.Replace("'", ''))'" 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Host "The machine was not told that its upgrade was undone (ssh exited $LASTEXITCODE): $said" -ForegroundColor Yellow }
+}
+
 # Back to the image and the launcher from before the upgrade. The trial's one boot is spent, so
 # the machine's next one is on the image before; a boot the launcher never reached was not
 # counted, so it can take a second. The upgrade has then failed, with the machine running.
 function Undo-Upgrade([string]$why) {
-    $short = $script:upgrade.release.Substring(0, 12)
+    $short = Short-Release $script:upgrade.release
     Write-Host "Release $short did not prove itself: $why. Going back to the one before it..." -ForegroundColor Yellow
     Record-Stage 'undo'
     foreach ($try in 1..3) {
@@ -218,6 +232,7 @@ function Undo-Upgrade([string]$why) {
         $still = Wait-Proven
         if (-not $still -and $script:booted -ne $script:upgrade.image) {
             End-Trial
+            Tell-Undone $why
             Fail "The upgrade to release $short failed: $why. The machine is back on the release before it, and running."
         }
     }
@@ -239,7 +254,8 @@ function Finish-Trial {
     if (-not $why -and $script:booted -ne $script:upgrade.image) {
         End-Trial
         if ($script:upgrade.stage -eq 'undo') {
-            Fail "The upgrade to release $($script:upgrade.release.Substring(0, 12)) failed, and the machine is back on the release before it."
+            Tell-Undone 'it did not prove itself, and going back was cut off and finished later'
+            Fail "The upgrade to release $(Short-Release $script:upgrade.release) failed, and the machine is back on the release before it."
         }
         return
     }

@@ -222,7 +222,8 @@ to another tab, tell the user which one and how to reach it, and do not do it he
   `rai import <file>` in the AI terminal's `raigolmi` shell, after dropping the file on the
   window into ~/Transfer), a bug in RaiGolmi itself for the keeper to fix (`report_fault`) and a feature the user
   asks for in RaiGolmi itself for it to build (`request_feature`), with what the keeper is doing
-  (`keeper`) and a word to it on either (`fault_note`),
+  (`keeper`, its sessions' transcripts too), a word to steer it (`keeper_direct`) and the last
+  word on what it says is done (`keeper_accept`, `keeper_send_back`),
   and the body tabs it manages, which it steers with `direct`. The project work inside a body
   is that body's tab's.
 - **The janitor** repairs the machine's failures; nobody works in it.

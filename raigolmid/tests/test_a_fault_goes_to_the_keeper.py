@@ -75,9 +75,9 @@ def test_the_keepers_answer_reaches_the_machine_tab_naming_the_tabs_to_resume(h)
         api["keeper_answer"](id=id, verdict="not_fixed")
     api["keeper_answer"](id=id, verdict="fixed")
     [_, told] = told_of(m, MACHINE, id)
-    assert "fix is in" in told and "`resume`" in told and BODY in told
+    assert "fix is in" in told and "`resume`" in told and BODY in told and "keeper_accept" in told
     assert api["keeper_seen"]()["faults"] == []
-    assert api["keeper_answer"](id=id, verdict="fixed")["status"] == "fixed", \
+    assert api["keeper_answer"](id=id, verdict="fixed")["status"] == faults.AWAITING, \
         "an answer resent is the fault as answered"
     with pytest.raises(SessionError, match="answered already"):
         api["keeper_answer"](id=id, verdict="not_fixed", words="no")
@@ -150,7 +150,7 @@ def test_a_feature_is_filed_pausing_nothing_and_its_answer_is_told(h):
     api["keeper_take"](id=filed["feature"])
     api["keeper_answer"](id=filed["feature"], verdict="fixed")
     [_, told] = told_of(m, MACHINE, filed["feature"])
-    assert "built" in told and "`resume`" not in told
+    assert "says it built" in told and "`resume`" not in told
 
 
 def test_a_record_filed_with_no_kind_is_a_fault(h):
@@ -194,10 +194,10 @@ def test_the_machine_tabs_note_stays_unread_until_the_keeper_says_it_has_it(h):
     m = Machine(h)
     id = m.tab(MACHINE)["report_fault"](title="jobs leak", body="no such job")["fault"]
     with pytest.raises(SessionError, match="only the machine tab"):
-        m.tab(BODY)["fault_note"](id=id, text="x")
+        m.tab(BODY)["keeper_direct"](id=id, text="x")
     with pytest.raises(SessionError, match="at most"):
-        m.tab(MACHINE)["fault_note"](id=id, text="x" * (faults.NOTE_CHARS + 1))
-    m.tab(MACHINE)["fault_note"](id=id, text="hold the upgrade, a build is running")
+        m.tab(MACHINE)["keeper_direct"](id=id, text="x" * (faults.NOTE_CHARS + 1))
+    m.tab(MACHINE)["keeper_direct"](id=id, text="hold the upgrade, a build is running")
     api = keeper(h, m)
     for _ in range(2):
         [listed] = api["keeper_seen"]()["faults"]
@@ -208,7 +208,7 @@ def test_the_machine_tabs_note_stays_unread_until_the_keeper_says_it_has_it(h):
     assert m.tab(MACHINE)["keeper"](id=id)["filed"]["notes"][0]["read_at"] is not None
     api["keeper_answer"](id=id, verdict="fixed")
     with pytest.raises(SessionError, match="answered already"):
-        m.tab(MACHINE)["fault_note"](id=id, text="late")
+        m.tab(MACHINE)["keeper_direct"](id=id, text="late")
 
 
 def test_the_view_shows_the_keeper_and_what_was_filed_and_is_no_look(h):
@@ -221,11 +221,10 @@ def test_the_view_shows_the_keeper_and_what_was_filed_and_is_no_look(h):
     api["keeper_take"](id=id, busy_seconds=3600)
     api["keeper_report"](report=json.dumps({"state": "repairing", "why": None, "source": "abc",
                                             "release": "94bbe95", "session": {
-                                                "id": "s1", "on": id, "said": ["reading jobs.py"]}}))
+                                                "id": "s1", "on": id}}))
     seen = view()
     assert seen["keeper"]["reachable"] and seen["keeper"]["report"]["release"] == "94bbe95"
     assert [(f["id"], f["status"]) for f in seen["filed"]] == [(id, "taken")]
-    assert view(id=id)["session"]["said"] == ["reading jobs.py"]
     assert id in m.tab(MACHINE)["status"]()["keeper"]
     api["keeper_answer"](id=id, verdict="not_fixed", words="needs a sign-in")
     assert view()["filed"][0]["answer"] == "needs a sign-in"
@@ -276,9 +275,11 @@ def test_rai_keeper_speaks_to_the_daemon(h, monkeypatch, capsys):
     assert rai("status")["keeper"]["last_seen"] is None
     rai("take", id)
     assert rai("note", id, "found it")["n"] == 1
-    m.tab(MACHINE)["fault_note"](id=id, text="safe now")
+    m.tab(MACHINE)["keeper_direct"](id=id, text="safe now")
     assert [n["text"] for n in rai("notes", id, "--read", "2")["notes"]] == ["found it", "safe now"]
-    assert rai("report", '{"state": "healthy"}') == {"ok": True}
+    assert rai("report", '{"state": "healthy"}')["ok"]
+    assert [f["id"] for f in rai("waiting")["faults"]] == [id]
+    assert rai("undone", "abc-drill", "def", "no ssh")["back_on"] == "def"
     assert rai("status", id)["filed"]["notes"][1]["read_at"] is not None
 
 
@@ -288,7 +289,8 @@ def test_keeper_py_and_the_daemon_understand_each_other(h, monkeypatch, tmp_path
     client = h.served(keeper(h, m))
     monkeypatch.setattr(rai_main, "_client", lambda: client)
 
-    def rai(paths, args: list[str]) -> dict:
+    def rai(paths, args: list[str], stdin: str | None = None) -> dict:
+        monkeypatch.setattr("sys.stdin", io.StringIO(stdin or ""))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             status = rai_main.main(["keeper", *args])
@@ -302,15 +304,23 @@ def test_keeper_py_and_the_daemon_understand_each_other(h, monkeypatch, tmp_path
     asked: list[int] = []
 
     def session(prompt, session_id, log, beat):
-        beat()
-        assert m.tab(MACHINE)["keeper"](id=id)["session"]["id"] == session_id
+        log.path.parent.mkdir(parents=True, exist_ok=True)
+        log.path.write_text(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "reading jobs.py"}]}}) + "\n")
+        assert beat() == []
+        running = m.tab(MACHINE)["keeper"](id=id)["session"]
+        assert running["id"] == session_id
+        assert [e["text"] for e in running["transcript"]] == ["reading jobs.py"]
+        m.tab(MACHINE)["keeper_direct"](text="show it on tab-3")
+        [direction] = beat()
+        assert "show it on tab-3" in direction and beat() == []
         assert k.main(["note", id, "built; releasing"]) == 0
-        m.tab(MACHINE)["fault_note"](id=id, text="hold the upgrade: a build is running")
+        m.tab(MACHINE)["keeper_direct"](id=id, text="hold the upgrade: a build is running")
         asked.append(k.main(["request", "upgrade", "the feature is released"]))
         assert k.pending_requests(paths) == []
         asked.append(k.main(["request", "upgrade", "the feature is released"]))
         return {"verdict": k.FIXED, "reached": True, "signed_out": False, "unreached": None,
-                "token": "t"}
+                "token": "t", "others": {}}
 
     def probe() -> dict:
         return {"reachable": True, "daemon": "active", "restarts": 0, "line_out": None,
@@ -318,7 +328,8 @@ def test_keeper_py_and_the_daemon_understand_each_other(h, monkeypatch, tmp_path
                 "unreachable": None,
                 **rai(paths, ["seen"])["result"]}
     loop = k.Keeper(paths, time.time, time.monotonic, probe, session, lambda refused: ("ready", ""),
-                    lambda *push: None, lambda args: rai(paths, args), lambda: "", lambda: True)
+                    lambda *push: None, lambda args, stdin=None: rai(paths, args, stdin), lambda: "",
+                    lambda: True)
     k.write_json(paths.launcher_json, {"state": "running", "at": "now", "why": None})
     loop.check()
     assert asked == [k.HELD_FOR_NOTES, 0], "held once for the note, then asked"
@@ -328,4 +339,104 @@ def test_keeper_py_and_the_daemon_understand_each_other(h, monkeypatch, tmp_path
             "it is in" in said[3]] == [True] * 4
     view = m.tab(MACHINE)["keeper"]()
     assert view["keeper"]["report"]["source"] == k.SOURCE
-    assert view["filed"][0]["status"] == "fixed" and view["filed"][0]["unread_by_keeper"] == 0
+    assert view["filed"][0]["status"] == faults.AWAITING and view["filed"][0]["unread_by_keeper"] == 0
+    [past] = view["sessions"]
+    assert past["verdict"] == k.FIXED and past["on"] == [id] and past["ended"]
+    evidence = "the key pauses nothing in tab-3"
+    m.tab(MACHINE)["keeper_send_back"](id=id, evidence=evidence)
+    [listed] = rai(paths, ["seen"])["result"]["faults"]
+    assert evidence in k.Keeper._sent_back(listed)
+
+
+def test_a_fix_is_fixed_once_the_machine_tab_accepts_it_and_open_again_when_sent_back(h):
+    m = Machine(h)
+    id = m.tab(MACHINE)["report_fault"](title="jobs leak", body="no such job")["fault"]
+    api = keeper(h, m)
+    with pytest.raises(SessionError, match="does not await"):
+        m.tab(MACHINE)["keeper_accept"](id=id, seen="x")
+    api["keeper_take"](id=id)
+    api["keeper_answer"](id=id, verdict="fixed")
+    assert api["keeper_seen"]()["faults"] == [], "nothing for the keeper while it awaits"
+    assert f"awaiting your acceptance: {id}" in m.tab(MACHINE)["status"]()["keeper"]
+    with pytest.raises(SessionError, match="only the machine tab"):
+        m.tab(BODY)["keeper_accept"](id=id, seen="x")
+    m.tab(MACHINE)["keeper_send_back"](id=id, evidence="job_stop still says no such job")
+    assert api["keeper_answer"](id=id, verdict="fixed")["status"] == "open", \
+        "an answer resent after it was sent back is the one sent back"
+    [listed] = api["keeper_seen"]()["faults"]
+    assert listed["answers"][0]["evidence"] == "job_stop still says no such job"
+    api["keeper_take"](id=id)
+    api["keeper_answer"](id=id, verdict="fixed")
+    m.tab(MACHINE)["keeper_accept"](id=id, seen="stopped a job of a closed tab")
+    filed = m.tab(MACHINE)["keeper"](id=id)["filed"]
+    assert (filed["status"], filed["seen"]) == ("fixed", "stopped a job of a closed tab")
+    assert len(filed["answers"]) == 2
+
+
+def test_a_machine_tab_that_took_over_is_told_what_awaits_acceptance(h):
+    store = faults.Faults(h.paths, h.events)
+    id = store.report(MACHINE, "jobs leak", "no such job", [])["id"]
+    store.answer(id, "fixed")
+    store.told(id, MACHINE)
+    assert store.untold(MACHINE) == []
+    assert [f["id"] for f in store.untold("tab-99")] == [id]
+    store.accept(id, "seen")
+    assert store.untold("tab-99") == []
+
+
+def test_a_transcript_is_held_once_however_often_it_is_sent(h):
+    store = faults.Faults(h.paths, h.events)
+    session = {"id": "0a1b2c3d", "on": ["fault-1"], "reason": "r", "started": "2026-12-29T03:00:00Z",
+               "ended": None, "verdict": None, "time": {"working": 60}}
+    said = [{"at": None, "role": "assistant", "text": f"step {n}"} for n in range(6)]
+
+    def send(after: int, upto: int) -> int:
+        return store.report_state(json.dumps({"state": "repairing", "session": None, "transcript": {
+            "session": session, "after": after, "entries": said[after:upto]}}))["held"]
+    assert send(0, 3) == 3
+    assert send(0, 4) == 4, "its answer was lost, so it came again with more"
+    assert send(5, 6) == 4, "a gap is not held: the keeper sends from there"
+    assert send(4, 6) == 6
+    seen = store.view(time.time(), session="latest", turns=2)["session"]
+    assert [(e["n"], e["text"]) for e in seen["transcript"]] == [(5, "step 4"), (6, "step 5")]
+    back = store.view(time.time(), session="0a1b2c3d", turns=2, before=5)["session"]
+    assert [e["n"] for e in back["transcript"]] == [3, 4]
+    with pytest.raises(SessionError, match="no keeper session"):
+        store.view(time.time(), session="ffffffff")
+    with pytest.raises(SessionError, match="not a keeper session"):
+        store.sessions.add({**session, "id": "../x"}, 0, [])
+
+
+def test_where_a_requests_time_went_adds_up():
+    fault = {"id": "f", "status": "fixed", "reported_at": 0, "first_taken_at": 600,
+             "answered_at": 6000, "accepted_at": 6600,
+             "answers": [{"verdict": "fixed", "at": 6000, "sent_back_at": None}]}
+    sessions = [{"on": ["f"], "time": {"working": 1200, "ci": 1200}},
+                {"on": ["f", "g"], "time": {"working": 1200, "upgrade": 900}},
+                {"on": ["g"], "time": {"working": 9000}}]
+    assert faults.time_spent(fault, sessions, 9999) == {
+        "total": 110, "queued": 10, "working": 40, "ci": 20, "upgrade": 15,
+        "awaiting_acceptance": 10, "between": 15}
+
+
+def test_a_direction_with_no_session_running_names_what_to_do(h):
+    m = Machine(h)
+    with pytest.raises(SessionError, match="no keeper session is running"):
+        m.tab(MACHINE)["keeper_direct"](text="faster")
+
+
+def test_an_upgrade_undone_is_said_once_to_the_machine_tab_that_is_there(h, monkeypatch):
+    def heard() -> list[str]:
+        return [q["content"] for q in m.queued(MACHINE) if "undone" in q["content"]]
+    m = Machine(h)
+    with monkeypatch.context() as closed:
+        closed.setattr(type(h.session.intent), "machine_tab", lambda self: None)
+        keeper(h, m)["keeper_undone"](release="ca0bc9d7f853-drill", back_on="ca0bc9d7f853",
+                                      why="it did not answer over ssh for 10 minutes")
+        m.pump()
+    assert heard() == []
+    m.coordinator.announce()
+    m.coordinator.announce()
+    [told] = heard()
+    assert "ca0bc9d7f853-drill" in told and "back on release ca0bc9d7f853," in told
+    assert "did not answer over ssh" in told

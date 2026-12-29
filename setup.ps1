@@ -116,7 +116,7 @@ $token   = Registry-Token
 $release = Channel-Release $token
 $host_image = "$registry/${package}:host-$($release.Revision)"
 $installed = if (Test-Path $releaseRecord) { (Get-Content $releaseRecord -Raw).Trim() } else { '' }
-$short = $release.Revision.Substring(0, 12)
+$short = Short-Release $release.Revision
 Update-Checkout $package $release.Revision
 
 if ((Test-Path $disk) -and (Test-Path $exe) -and $installed -eq $release.Revision) {
