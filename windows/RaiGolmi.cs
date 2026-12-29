@@ -1656,7 +1656,10 @@ class Window : Form
     // looks there too: one in a session may go hours before its silence counts as absence.
     string dockerDown;
     DateTime dockerAsked = DateTime.MinValue;
-    static readonly TimeSpan DockerEvery = TimeSpan.FromMinutes(5);
+    static readonly TimeSpan DockerEvery = TimeSpan.FromMinutes(2);
+    // Docker found down is looked at again this long after the compose that started it, which has
+    // itself given it a start's time (Keeper.DockerStarts).
+    static readonly TimeSpan DockerRetry = TimeSpan.FromMinutes(1);
     // The times Docker Desktop was restarted since the keeper was last there, and the last of them.
     int dockerRepairs;
     DateTime dockerRepaired;
@@ -1686,19 +1689,22 @@ class Window : Form
         }
     }
 
-    // A keeper that is not there is started again. One still not there after that has either no
-    // Docker, which is restarted (Keeper.RepairDocker), or a container that fails; what neither
-    // brings back is the person's to fix, and they are told once, until it has been back.
+    // A keeper that is not there is started again, and Docker Desktop with it when that has gone:
+    // Windows updating WSL ends both. One still not there after that has either no Docker, which is
+    // restarted (Keeper.RepairDocker), or a container that fails; what neither brings back is the
+    // person's to fix, and they are told once, until it has been back.
     async System.Threading.Tasks.Task TryKeeper()
     {
         string absence = Keeper.Absence();
-        bool due = !Keeper.ComposedWithin(KeeperRetry);
+        bool due = !Keeper.ComposedWithin(dockerDown != null ? DockerRetry : KeeperRetry);
         if (due && (absence != null || dockerDown != null || DateTime.UtcNow - dockerAsked >= DockerEvery))
         {
             dockerDown = await System.Threading.Tasks.Task.Run(Keeper.DockerDown);
             dockerAsked = DateTime.UtcNow;
             if (machine.Keeper == null || exited)
                 return;
+            // Docker is back: its keeper has the rest of its own time to be there.
+            due = dockerDown != null || !Keeper.ComposedWithin(KeeperRetry);
         }
         absence = absence ?? dockerDown;
         if (absence == null)
@@ -1727,7 +1733,7 @@ class Window : Form
                 dockerDown = await System.Threading.Tasks.Task.Run(() => Keeper.RepairDocker(wsl, Note));
                 dockerRepairs++;
                 dockerRepaired = DateTime.UtcNow;
-                Note("keeper: " + (dockerDown == null ? "Docker answers again" :
+                Note("keeper: " + (dockerDown == null ? "Docker answers again at " + Keeper.Now() :
                                    "Docker still does not answer: " + dockerDown));
             }
             alert = dockerDown != null && dockerRepairs >= DockerRepairs;
@@ -1741,9 +1747,9 @@ class Window : Form
             Keeper.AbsentAlertSent = true;
         if (machine.Keeper == null || exited)
             return;
-        Note("keeper: not there (" + absence + "), so it is started again");
+        Note("keeper: not there at " + Keeper.Now() + " (" + absence + "), so it is started again");
         keeperRetried = true;
-        Keeper.Compose("up -d", Note);
+        Keeper.Compose("up -d", Note, startDocker: dockerDown != null);
     }
 
     DateTime keeperRemade = DateTime.MinValue;
@@ -1911,6 +1917,17 @@ class Window : Form
                 Keeper.Take(request);
                 DrainForUpgrade("the keeper asked for an upgrade" +
                                 (request.Why != null ? ": " + request.Why : ""));
+                break;
+            // A drill of what Windows updating WSL does: the keeper's container and Docker's engine
+            // end, and MindKeeper is to bring them back.
+            case "stop-wsl":
+                Keeper.Take(request);
+                keeper.Record("stop-wsl", "WSL is shut down, and Docker and the keeper with it");
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { Keeper.StopWsl(Note); }
+                    catch (System.ComponentModel.Win32Exception e) { Note("keeper: wsl could not be run: " + e.Message); }
+                });
                 break;
         }
     }
@@ -2691,6 +2708,8 @@ sealed class Keeper
             else
                 json.WriteString("why", why);
             json.WriteNumber("recoveries", recoveries);
+            json.WriteNumber("pc_memory_mib", Settings.HostMiB());
+            json.WriteNumber("pc_memory_free_mib", Settings.HostFreeMiB());
             if (last == null)
                 json.WriteNull("last_request");
             else
@@ -2713,7 +2732,7 @@ sealed class Keeper
         }
     }
 
-    static string Now() { return DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); }
+    public static string Now() { return DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); }
 
     // launcher.json is there: it exists only while the keeper setting is on.
     public static bool Wrote() { return File.Exists(StateFile); }
@@ -2920,7 +2939,7 @@ sealed class Keeper
         public string Refused;
     }
 
-    static readonly string[] Kinds = { "start", "restart", "upgrade" };
+    static readonly string[] Kinds = { "start", "restart", "upgrade", "stop-wsl" };
 
     // The oldest request, or null when there is none.
     public static Request Next()
@@ -3260,12 +3279,7 @@ sealed class Keeper
             note("keeper: docker desktop stop --force " + Ended(code) + ": " + said);
             EndDockerDesktop(note);
             if (wsl)
-            {
-                ProcessStartInfo info = Captured(Path.Combine(Environment.SystemDirectory, "wsl.exe"), "--shutdown");
-                info.Environment["WSL_UTF8"] = "1";     // UTF-16 without it
-                (code, said) = Run(info, TimeSpan.FromMinutes(2));
-                note("keeper: wsl --shutdown " + Ended(code) + ": " + said);
-            }
+                StopWsl(note);
             LaunchDocker(desktop, note);
         }
         catch (System.ComponentModel.Win32Exception e)
@@ -3275,22 +3289,30 @@ sealed class Keeper
         return AwaitDocker();
     }
 
+    public static void StopWsl(Action<string> note)
+    {
+        ProcessStartInfo info = Captured(Path.Combine(Environment.SystemDirectory, "wsl.exe"), "--shutdown");
+        info.Environment["WSL_UTF8"] = "1";     // UTF-16 without it
+        var (code, said) = Run(info, TimeSpan.FromMinutes(2));
+        note("keeper: wsl --shutdown " + Ended(code) + " at " + Now() + ": " + said);
+    }
+
     // Through the shell, so it inherits none of this program's handles.
     static void LaunchDocker(string desktop, Action<string> note)
     {
         Process.Start(new ProcessStartInfo(desktop) { UseShellExecute = true })?.Dispose();
-        note("keeper: started " + desktop);
+        note("keeper: started " + desktop + " at " + Now());
     }
 
-    // Docker Desktop up for a launcher that has just opened, when it does not answer: after Windows
-    // restarts it starts by itself only if its owner has it do so. One that is starting is waited on,
-    // and one that does not come up is RepairDocker's.
+    // Docker Desktop up before a compose, when it does not answer: after Windows restarts it starts
+    // by itself only if its owner has it do so, and it can end while the machine runs. One that is
+    // starting is waited on, and one that does not come up is RepairDocker's.
     static void StartDocker(Action<string> note)
     {
         string down = DockerDown();
         if (down == null)
             return;
-        note("keeper: Docker does not answer yet: " + down);
+        note("keeper: Docker does not answer at " + Now() + ": " + down);
         string desktop = DockerDesktop();
         if (desktop == null)
             return;
@@ -3308,7 +3330,7 @@ sealed class Keeper
             return;
         }
         down = AwaitDocker();
-        note("keeper: " + (down == null ? "Docker answers" : "Docker still does not answer: " + down));
+        note("keeper: " + (down == null ? "Docker answers at " + Now() : "Docker still does not answer: " + down));
     }
 
     // Why Docker does not answer after the time a start is given, or null once it does.

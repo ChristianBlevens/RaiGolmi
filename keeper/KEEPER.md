@@ -104,14 +104,16 @@ Ask the launcher, never Windows directly:
 
     python3 /work/RaiGolmi/keeper/keeper.py request start|restart|upgrade '<why>'
 
-`upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
+`stop-wsl` is a drill, on the owner's word alone: it shuts WSL down, as Windows updating it does,
+which ends Docker and you with it, and the launcher is to bring both back within minutes
+(`windows/qemu.log` has the times). `upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
 (`latest`, built from main, without one), and the machine closes and reopens. Setup then waits for
 the machine to prove itself on the new image and otherwise puts the image and the launcher before
 it back; its last line, in `last_request` once it ends, says which. A launcher that fails later is
 put back by the scheduled door, which runs from the last one that worked
 (`windows/RaiGolmi.last.exe`): qemu.log says `door: ...`, the failed one is kept as
 `windows/RaiGolmi.failed.exe`, and the machine tab is told. The OS image before the running one
-stays in the machine until the next upgrade: to go back to it, `sudo bootc rollback` in the VM, then
+stays in the machine until the next upgrade has proven itself: to go back to it, `sudo bootc rollback` in the VM, then
 `request restart`. An upgrade cut off, by the
 owner closing the window for one, leaves `/launcher/upgrade.json` naming its stage, and the
 launcher takes it up again five minutes after its next start. The launcher deletes a request it took and records the outcome in

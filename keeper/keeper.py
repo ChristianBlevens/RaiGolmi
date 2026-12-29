@@ -90,7 +90,7 @@ The loop's log goes to keeper/outbox/keeper.log as well as stderr.
 
     python3 keeper.py                         the loop (the container's entrypoint)
     python3 keeper.py vm '<command>' [secs]   one command on the VM, with the keeper's key
-    python3 keeper.py request <start|restart|upgrade> '<why>'   a request to the launcher
+    python3 keeper.py request <start|restart|upgrade|stop-wsl> '<why>'   a request to the launcher
     python3 keeper.py note <fault> '<text>'   a note to the machine tab on the fault worked on
     python3 keeper.py notes <fault>           every note on it, the machine tab's new ones marked
     python3 keeper.py waiting                 the faults and features waiting on the VM
@@ -206,11 +206,14 @@ VERDICT = "KEEPER:"
 FIXED = "KEEPER: fixed"
 # The verdict on another fault the session took.
 OTHER_VERDICT = re.compile(r"KEEPER (\S+): (fixed$|not fixed\b.*)")
+# The verdict of a session that ended with the keeper's container, not by itself.
+CUT_OFF = ("KEEPER: not fixed: the session was cut off, as the keeper's container was stopped under it "
+           "(Docker, WSL or the PC); what it had done stands uncommitted in its clones under /root")
 NO_VERDICT = ("Your turn ended with no verdict line and nothing of yours still running. Go on if the "
               "work is not done; otherwise end with the verdict line (KEEPER.md, What you leave).")
 LAUNCHER_STATES = {"starting", "running", "restarting", "gave_up", "upgrading", "closed"}
 TRANSITIONAL = {"starting", "restarting", "upgrading"}
-REQUESTS = {"start", "restart", "upgrade"}
+REQUESTS = {"start", "restart", "upgrade", "stop-wsl"}
 
 VM_HOST, VM_USER = "host.docker.internal", "agent"
 # The machine's agent credential, as raigolmid's `Paths.agent_credentials` places it and
@@ -658,7 +661,7 @@ def claude_ready(paths: Paths, refused: str | None) -> tuple[str, str]:
 
 def read_outcome(log: Path) -> dict[str, Any]:
     """A session's verdict from its stream-json log: the last line starting `KEEPER:` of the
-    final `result` message. `reached`: Claude answered at least once, so the session spent
+    final `result` message. `ended`: there is one. `reached`: Claude answered at least once, so the session spent
     plan usage; an API error Claude Code writes as an assistant message is not Claude's. `signed_out`: the API refused the sign-in (401). `unreached`: the session ended
     on an API error, or never had an answer (the network), so it did no repair. `others`: its last
     verdict on each other fault it took, by id."""
@@ -680,7 +683,7 @@ def read_outcome(log: Path) -> dict[str, Any]:
                         others[other[1]] = other[2]
     text = "" if result is None else str(result.get("result") or "")
     status = None if result is None or not result.get("is_error") else result.get("api_error_status")
-    outcome = {"reached": reached, "signed_out": status == 401, "unreached": None, "others": others}
+    outcome = {"ended": result is not None, "reached": reached, "signed_out": status == 401, "unreached": None, "others": others}
     if status == 401:
         return {**outcome, "verdict": f"KEEPER: not fixed: Claude refused the keeper's sign-in ({text[:300]})"}
     if status is not None:
@@ -1212,7 +1215,8 @@ class Keeper:
             if record["ended"] is None:
                 log = Path(record["log"])
                 record["ended"] = iso(log.stat().st_mtime) if log.exists() else record["started"]
-                record["verdict"] = read_outcome(log)["verdict"]
+                outcome = read_outcome(log)
+                record["verdict"] = outcome["verdict"] if outcome["ended"] else CUT_OFF
                 write_json(path, record)
 
     def _send_ended(self, session: dict[str, Any] | None = None) -> None:
@@ -1762,7 +1766,7 @@ def main(argv: list[str]) -> int:
         write_request(paths, args[0], args[1], time.time())
         return 0
     raise SystemExit(f"unknown verb {verb!r}: none, `vm '<command>' [secs]`, "
-                     "`request <start|restart|upgrade> '<why>'`, `note <fault> '<text>'`, "
+                     "`request <start|restart|upgrade|stop-wsl> '<why>'`, `note <fault> '<text>'`, "
                      "`notes <fault>`, `waiting`, or `take <fault>`")
 
 

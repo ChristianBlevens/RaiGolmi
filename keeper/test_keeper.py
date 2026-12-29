@@ -289,14 +289,14 @@ def test_verdict_read_from_stream_json(tmp_path: Path) -> None:
                     "result": "Restarted the daemon.\nKEEPER: fixed"})]))
     assert k.read_outcome(log) == {"verdict": "KEEPER: not fixed: Claude never answered: "
                                               "Restarted the daemon.\nKEEPER: fixed",
-                                   "reached": False, "signed_out": False,
+                                   "ended": True, "reached": False, "signed_out": False,
                                    "unreached": "Claude never answered: Restarted the daemon.\nKEEPER: fixed",
                                    "others": {}}
     log.write_text("\n".join([
         json.dumps({"type": "assistant", "message": {"content": []}}),
         json.dumps({"type": "result", "is_error": False,
                     "result": "Restarted the daemon.\nKEEPER: fixed"})]))
-    assert k.read_outcome(log) == {"verdict": "KEEPER: fixed", "reached": True,
+    assert k.read_outcome(log) == {"verdict": "KEEPER: fixed", "ended": True, "reached": True,
                                    "signed_out": False, "unreached": None, "others": {}}
     log.write_text("\n".join([
         json.dumps({"type": "assistant", "message": {"content": []}}),
@@ -964,6 +964,7 @@ def test_a_session_cut_off_with_its_keeper_is_ended_and_sent_whole(world: World)
     world.check()
     sent = world.reports[-1]["transcript"]
     assert sent["session"]["ended"] and [e["text"] for e in sent["entries"]] == ["reading"]
+    assert sent["session"]["verdict"] == k.CUT_OFF
     count = len(world.reports)
     world.check(after=k.CHECK_SECONDS)
     assert len(world.reports) == count + 1 and "transcript" not in world.reports[-1]

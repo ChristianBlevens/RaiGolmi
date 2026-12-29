@@ -193,13 +193,18 @@ sealed class Settings
 
     static string Gb(long mib) { return (mib / 1024.0).ToString("0.#"); }
 
-    public static long HostMiB()
+    public static long HostMiB() { return (long)(HostMemory().ullTotalPhys / (1024 * 1024)); }
+
+    // What of it no program holds now.
+    public static long HostFreeMiB() { return (long)(HostMemory().ullAvailPhys / (1024 * 1024)); }
+
+    static MEMORYSTATUSEX HostMemory()
     {
         var status = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
         if (!GlobalMemoryStatusEx(ref status))
             throw new LauncherError("Windows would not say how much memory this PC has " +
                                     "(GlobalMemoryStatusEx: error " + Marshal.GetLastWin32Error() + ").");
-        return (long)(status.ullTotalPhys / (1024 * 1024));
+        return status;
     }
 
     [StructLayout(LayoutKind.Sequential)]
