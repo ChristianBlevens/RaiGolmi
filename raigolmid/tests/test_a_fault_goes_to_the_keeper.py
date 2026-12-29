@@ -419,6 +419,20 @@ def test_where_a_requests_time_went_adds_up():
         "awaiting_acceptance": 10, "between": 15}
 
 
+def test_a_restart_that_waits_on_jobs_names_them_to_the_machine_tab(h):
+    m = Machine(h)
+    h.events.emit("machine.restarting", cause="the keeper asked for an upgrade", running=[])
+    m.pump()
+    assert not [q for q in m.queued(MACHINE) if "is to restart" in q["content"]]
+    h.events.emit("machine.restarting", cause="the keeper asked for an upgrade",
+                  running=["tab-5 ab-house"])
+    m.pump()
+    [told] = [q["content"] for q in m.queued(MACHINE) if "is to restart" in q["content"]]
+    assert "tab-5 ab-house" in told
+    m.tab(MACHINE)["agent_activity"](busy=True)
+    assert [t for t in m.channels.take_midturn(MACHINE) if "tab-5 ab-house" in t]
+
+
 def test_a_direction_with_no_session_running_names_what_to_do(h):
     m = Machine(h)
     with pytest.raises(SessionError, match="no keeper session is running"):

@@ -13,7 +13,8 @@ carries `deliver`, which its channel holds until its turn ends (`channel.py`):
 - the keeper's answer to a fault in RaiGolmi the machine tab filed with `report_fault`
   (`faults.py`), so it resumes the tabs it paused for it and, of a fix, accepts it or sends it
   back; before that, that the keeper took it and each note its session sends; and, once each,
-  that no keeper is reachable and that one is again, and that an upgrade was undone.
+  that no keeper is reachable and that one is again, that an upgrade waits on jobs, and which,
+  and that one was undone.
 
 The machine tab's own verbs (`methods`) are refused to every other tab: the views of a
 managed tab, a directive sent to one, and a fresh conversation for it.
@@ -160,6 +161,13 @@ def _context_line(tokens: int | None, budget: int) -> str:
 def clock(t: float) -> str:
     """The user's time, zone named: the agents read it beside their own clocks and logs."""
     return time.strftime("%H:%M %Z", time.localtime(t))
+
+
+def restart_waits_message(data: dict[str, Any]) -> str:
+    """A planned restart held by jobs, told while something can still be done about them."""
+    return (f"From the daemon: the machine is to restart ({data['cause']}), and waits for these "
+            f"jobs to end: {', '.join(data['running'])}. New jobs are held until it is back. It "
+            "restarts once none runs, or after an hour, which ends any still running.")
 
 
 def stop_line(tab: TabIntent) -> str:
@@ -466,6 +474,10 @@ class Coordinator:
             return
         if event.type == "fault.noted":
             self._tell_notes()
+            return
+        if event.type == "machine.restarting" and event.data["running"]:
+            self._to_machine("upgrade", KEEPER_NOTE, restart_waits_message(event.data),
+                             why="upgrade")
             return
         if event.type == "machine.upgrade_undone":
             self._tell_undone()
