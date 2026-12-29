@@ -1659,8 +1659,9 @@ class Window : Form
     string dockerDown;
     DateTime dockerAsked = DateTime.MinValue;
     static readonly TimeSpan DockerEvery = TimeSpan.FromMinutes(2);
-    // Docker found down is looked at again this long after the compose that started it, which has
-    // itself given it a start's time (Keeper.DockerStarts), until its restarts are spent.
+    // Docker is asked again no sooner than this after a compose, which has itself given it a start's
+    // time (Keeper.DockerStarts), until its restarts are spent. It can end just after a compose that
+    // went well, as when the launcher has only now opened.
     static readonly TimeSpan DockerRetry = TimeSpan.FromMinutes(1);
     // The times Docker Desktop was restarted since the keeper was last there, and the last of them.
     int dockerRepairs;
@@ -1698,8 +1699,7 @@ class Window : Form
     async System.Threading.Tasks.Task TryKeeper()
     {
         string absence = Keeper.Absence();
-        bool due = !Keeper.ComposedWithin(dockerDown != null && dockerRepairs < DockerRepairs ? DockerRetry
-                                                                                     : KeeperRetry);
+        bool due = !Keeper.ComposedWithin(dockerRepairs < DockerRepairs ? DockerRetry : KeeperRetry);
         if (due && (absence != null || dockerDown != null || DateTime.UtcNow - dockerAsked >= DockerEvery))
         {
             dockerDown = await System.Threading.Tasks.Task.Run(Keeper.DockerDown);
