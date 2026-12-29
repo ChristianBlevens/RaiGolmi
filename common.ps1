@@ -112,10 +112,21 @@ function In-Machine([string]$script, [string]$argument) {
 # the boot entries, of which the newest is 0. The count moves only while two images are there:
 # with one, entry 1 is the firmware's settings. Before the new image is written in, the second is
 # the one kept from the upgrade before (host/systemd/image-proven.sh), and the count is cleared
-# when the running image proves itself again.
+# when the running image proves itself again. Writing the new image in drops that one unless it is
+# pinned, so it is, until the upgrade is settled ($settleTrial): one that is undone leaves the
+# machine an image to go back to, as it found it. An older one that a setup cut off left goes.
 $armTrial = @'
 set -eu
 mount -o remount,rw /boot
+mount -o remount,rw /sysroot
+# Those after the booted one, the oldest first.
+kept=$(rpm-ostree status --json | jq '.deployments | (map(.booted) | index(true)) as $on | [range($on + 1; length)] | reverse | .[]')
+before=
+for i in $kept; do
+  if [ -n "$before" ]; then ostree admin pin --unpin "$before"; ostree admin undeploy "$before"; fi
+  before=$i
+done
+[ -z "$before" ] || ostree admin pin "$before"
 cat > /boot/grub2/custom.cfg.new <<'EOF'
 # Written by RaiGolmi's setup (common.ps1 $armTrial).
 if [ -f ($boot)/loader/entries/ostree-2.conf ]; then
@@ -211,15 +222,42 @@ function Try-Machine([string]$said) {
     return Wait-Proven
 }
 
-# The trial is over and the image that runs is the one kept: one waiting ahead of it is dropped,
-# and with `$undone` the undone release's wherever it waits. The one before a proven image stays,
-# to go back to, until the next upgrade writes its own in.
-function End-Trial([switch]$undone) {
-    $drop = if ($undone) { '-p -r' } else { '-p' }
-    # rpm-ostree refuses while the machine's own image-proven holds it, which is
-    # seconds on a quiet machine and can be minutes on a busy first boot.
-    In-Machine ("mount -o remount,rw /boot && for try in `$(seq 30); do rpm-ostree cleanup $drop && exec grub2-editenv - unset raigolmi_trial; " +
-                'sleep 10; done; exit 1') | Out-Host
+# The trial is over and the image that runs is the one kept, with the one before it to go back to.
+# One waiting ahead of it is dropped. Then, by how the upgrade ended ($1): `proven`, the new image
+# runs and the one it replaced is the one before, so the one $armTrial pinned goes; `undone`, the
+# undone release's goes wherever it waits, and the pinned one is the one before again; `again`,
+# the upgrade is done again, with the pinned one still held for it.
+# rpm-ostree refuses while the machine's own image-proven holds it, which is seconds on a quiet
+# machine and can be minutes on a busy first boot.
+$settleTrial = @'
+set -u
+mount -o remount,rw /boot && mount -o remount,rw /sysroot || exit 1
+images() {
+  rpm-ostree status --json | jq "[.deployments | to_entries[] | select(.value.booted | not) | select($1) | .key] | reverse | .[]"
+}
+for try in $(seq 30); do
+  rpm-ostree cleanup -p && break
+  [ $try -lt 30 ] || exit 1
+  sleep 10
+done
+set -eo pipefail
+case $1 in
+  proven)
+    drop=$(images .value.pinned)
+    for i in $drop; do ostree admin pin --unpin $i; ostree admin undeploy $i; done ;;
+  undone)
+    drop=$(images '.value.pinned | not')
+    for i in $drop; do ostree admin undeploy $i; done
+    held=$(images .value.pinned)
+    for i in $held; do ostree admin pin --unpin $i; done ;;
+  again) ;;
+  *) echo "no such end of a trial: $1"; exit 1 ;;
+esac
+grub2-editenv - unset raigolmi_trial
+'@
+
+function End-Trial([string]$ended) {
+    In-Machine $settleTrial $ended | Out-Host
     if ($LASTEXITCODE -eq 255) { Interrupted 'The connection to the machine ended.' }
     if ($LASTEXITCODE -ne 0) { Fail "The machine runs, and its boot entries could not be settled (ssh exited $LASTEXITCODE)." }
 }
@@ -264,7 +302,7 @@ function Undo-Upgrade([string]$why) {
         if (Owner-Closed) { Interrupted 'The release before is put back at the next start.' }
         $still = Try-Machine 'Starting the release before.'
         if (-not $still -and $script:booted -ne $script:upgrade.image) {
-            End-Trial -undone
+            End-Trial undone
             Tell-Undone $why
             Fail "The upgrade to release $short failed: $why. The machine is back on the release before it, and running."
         }
@@ -284,13 +322,13 @@ function Finish-Trial {
     Write-Host 'Waiting for the machine to prove itself...'
     $why = Try-Machine 'An upgrade was cut off.'
     if ($script:booted -eq $script:upgrade.image -and -not $why -and $script:upgrade.stage -ne 'undo') {
-        End-Trial
+        End-Trial proven
         if ($script:upgrade.stage -eq 'trial') { Record-Release $script:upgrade.release }
         $script:upgrade.launcher = $false
         return
     }
     if (-not $why -and $script:booted -ne $script:upgrade.image) {
-        End-Trial -undone:($script:upgrade.stage -eq 'undo')
+        End-Trial $(if ($script:upgrade.stage -eq 'undo') { 'undone' } else { 'again' })
         if ($script:upgrade.stage -eq 'undo') {
             Tell-Undone 'it did not prove itself, and going back was cut off and finished later'
             Fail "The upgrade to release $(Short-Release $script:upgrade.release) failed, and the machine is back on the release before it."

@@ -1,7 +1,8 @@
 #!/bin/sh
 # This boot's raigolmid has answered, so its image has proven itself: the trial setup.ps1 gave it
 # (common.ps1 $armTrial) is over. The image before it stays, to go back to by hand (`bootc
-# rollback`), until the next upgrade writes its own in, which leaves two. Nothing when this boot is
+# rollback`), until the next upgrade has proven itself; setup.ps1 holds an older one until then, for
+# an upgrade that is undone (common.ps1 $settleTrial). Nothing when this boot is
 # itself the one before, chosen because the newer image failed.
 set -eu
 case "$(ostree admin status | head -n 1)" in

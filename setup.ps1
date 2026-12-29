@@ -173,7 +173,7 @@ Write-Host 'Waiting for the machine to prove itself on it...'
 $why = Try-Machine "Release $short is in place."
 if (-not $why -and $booted -ne $host_image) { $why = "the machine went back to $booted by itself" }
 if ($why) { Undo-Upgrade $why }
-End-Trial
+End-Trial proven
 Record-Release $release.Revision
 Remove-Item $upgradeRecord
 Write-Host "Updated to release $short, with everything on the machine kept."
