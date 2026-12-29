@@ -227,6 +227,9 @@ function Try-Machine([string]$said) {
 # runs and the one it replaced is the one before, so the one $armTrial pinned goes; `undone`, the
 # undone release's goes wherever it waits, and the pinned one is the one before again; `again`,
 # the upgrade is done again, with the pinned one still held for it.
+# An image dropped here is still held by its container reference, so its files (1.7 GB) go only with
+# the cleanup after it: the machine's own image-proven has had its turn by then. `again` drops
+# nothing it would not pull once more.
 # rpm-ostree refuses while the machine's own image-proven holds it, which is seconds on a quiet
 # machine and can be minutes on a busy first boot.
 $settleTrial = @'
@@ -235,11 +238,14 @@ mount -o remount,rw /boot && mount -o remount,rw /sysroot || exit 1
 images() {
   rpm-ostree status --json | jq "[.deployments | to_entries[] | select(.value.booted | not) | select($1) | .key] | reverse | .[]"
 }
-for try in $(seq 30); do
-  rpm-ostree cleanup -p && break
-  [ $try -lt 30 ] || exit 1
-  sleep 10
-done
+cleanup() {
+  for try in $(seq 30); do
+    rpm-ostree cleanup "$1" && return
+    [ $try -lt 30 ] || exit 1
+    sleep 10
+  done
+}
+cleanup -p
 set -eo pipefail
 case $1 in
   proven)
@@ -254,6 +260,7 @@ case $1 in
   *) echo "no such end of a trial: $1"; exit 1 ;;
 esac
 grub2-editenv - unset raigolmi_trial
+[ "$1" = again ] || cleanup --base
 '@
 
 function End-Trial([string]$ended) {

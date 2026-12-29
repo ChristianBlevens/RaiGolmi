@@ -116,6 +116,7 @@ def build_methods(session: Session, events: EventLog, questions: Questions,
         "keeper_seen": lambda busy_seconds=0: faults.seen(busy_seconds),
         "keeper_take": lambda id, busy_seconds=0: faults.take(id, busy_seconds),
         "keeper_answer": lambda id, verdict, words="": faults.answer(id, verdict, words),
+        "keeper_away": lambda seconds, why: faults.away(seconds, why),
         # Its account of itself, and the notes it and the machine tab leave on a fault.
         "keeper_report": lambda report: faults.report_state(report),
         "keeper_note": lambda id, text: faults.note(id, KEEPER, text),

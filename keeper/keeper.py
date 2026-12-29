@@ -212,6 +212,8 @@ CUT_OFF = ("KEEPER: not fixed: the session was cut off, as the keeper's containe
 NO_VERDICT = ("Your turn ended with no verdict line and nothing of yours still running. Go on if the "
               "work is not done; otherwise end with the verdict line (KEEPER.md, What you leave).")
 LAUNCHER_STATES = {"starting", "running", "restarting", "gave_up", "upgrading", "closed"}
+# The launcher asks after Docker every ten minutes at the slowest, and starting it takes minutes.
+DRILL_SECONDS = 20 * 60
 TRANSITIONAL = {"starting", "restarting", "upgrading"}
 REQUESTS = {"start", "restart", "upgrade", "stop-wsl"}
 
@@ -1763,6 +1765,12 @@ def main(argv: list[str]) -> int:
         if (args[0] in ("restart", "upgrade") and in_session(paths)
                 and not before_restart(tell, args[0], args[1])):
             return HELD_FOR_NOTES
+        if args[0] == "stop-wsl":
+            # It ends this container too, which the machine tab would be told of as a keeper gone.
+            told = tell(["away", str(DRILL_SECONDS), args[1]])
+            if not told["ok"]:
+                print(f"Not asked: the machine was not told the keeper will be away: {told['error']}")
+                return 1
         write_request(paths, args[0], args[1], time.time())
         return 0
     raise SystemExit(f"unknown verb {verb!r}: none, `vm '<command>' [secs]`, "

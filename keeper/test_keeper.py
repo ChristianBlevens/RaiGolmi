@@ -820,6 +820,18 @@ def test_a_restart_is_held_for_notes_not_read_then_said_first(capsys) -> None:
     assert k.before_restart(vm.tell, "restart", "ssh is dead"), "the cure is not held"
 
 
+def test_the_drill_says_the_keeper_will_be_away_before_it_is_asked_for(monkeypatch, tmp_path) -> None:
+    paths = k.Paths(work=tmp_path / "RaiGolmi", launcher_home=tmp_path / "launcher")
+    monkeypatch.setattr(k, "Paths", lambda: paths)
+    said: list[list[str]] = []
+    answers = iter([{"ok": False, "error": "timed out"}, {"ok": True, "result": {}}])
+    monkeypatch.setattr(k, "rai_keeper", lambda paths, args: (said.append(args), next(answers))[1])
+    assert k.main(["request", "stop-wsl", "a drill"]) == 1 and k.pending_requests(paths) == []
+    assert k.main(["request", "stop-wsl", "a drill"]) == 0
+    assert [r["request"] for r in k.pending_requests(paths)] == ["stop-wsl"]
+    assert said[-1] == ["away", str(k.DRILL_SECONDS), "a drill"]
+
+
 def test_a_session_starts_with_the_notes_left_on_its_fault(world: World, monkeypatch) -> None:
     world.launcher("running")
     world.vm = {**HEALTHY, "faults": [FAULT]}

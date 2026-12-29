@@ -31,11 +31,11 @@ that evidence. Each answer stays in `answers`, with what sent it back.
 A keeper is reachable while it looked within `SEEN_SECONDS`, or is in a session it said may last
 longer (`busy_seconds`), since its loop does not look while a session runs. One that reports from
 its session (`report`, about once a minute) is reachable only while it does, so a keeper that dies
-in one is missed in minutes. `report_fault` says
-when none is; and a fault still waiting when its keeper stops being reachable is said to the
-machine tab once (`stranded`), since the tabs it paused for it would otherwise wait on an answer
-nobody gives. The keeper being gone is itself said once, fault or no fault, and so is its coming
-back (`liveness`); a daemon just started gives it `SEEN_SECONDS` to look first (`gone`). Nobody
+in one is missed in minutes; one that said it would be `away` counts as reachable until then.
+`report_fault` says when none is. The keeper being gone is said to the machine tab once, fault or
+no fault, in one notice that names every fault still waiting, since the tabs paused for them would
+otherwise wait on an answer nobody gives; so is its coming back (`liveness`). A daemon just started
+gives it `SEEN_SECONDS` to look first (`gone`). Nobody
 is there to report to while a run goes on: what the keeper cannot fix the machine tab works around.
 
 What the two say to each other while a fault waits is its `notes`, in order, each `from` the
@@ -145,7 +145,7 @@ class Faults:
                        f"{uuid.uuid4().hex[:6]}", "kind": kind,
                  "title": title.strip(), "body": body.strip(), "affects": list(affects),
                  "reported_by": tab, "reported_at": now, "status": "open", "taken_at": None,
-                 "answered_at": None, "answer": None, "told": None, "stranded": None,
+                 "answered_at": None, "answer": None, "told": None,
                  "notes": [], "answers": [], "first_taken_at": None, "accepted_at": None,
                  "seen": None}
         with _lock:
@@ -178,7 +178,7 @@ class Faults:
             fault = self._awaiting(id)
             fault["answers"][-1].update(sent_back_at=time.time(), evidence=evidence.strip())
             fault["status"], fault["answered_at"] = "open", None
-            fault["answer"] = fault["told"] = fault["stranded"] = None
+            fault["answer"] = fault["told"] = None
             self._save(fault)
         self.events.emit("fault.sent_back", id=id, evidence=evidence.strip())
         return fault
@@ -191,10 +191,10 @@ class Faults:
 
     def _look(self) -> dict[str, Any]:
         """The keeper as it last showed itself: when it looked, how long it said it would be
-        busy, its own `report` with when it came, whether the machine tab was told it is
+        busy, until when it said it would be `away` and why, its own `report` with when it came, whether the machine tab was told it is
         gone, and an upgrade `undone` that the machine tab has not been told of. A file a daemon that kept fewer of these wrote has the rest unset."""
         kept = load_json(self.paths.keeper, "the keeper's last look") or {}
-        return {"seen": None, "busy_until": None, "report": None, "reported_at": None,
+        return {"seen": None, "busy_until": None, "away": None, "report": None, "reported_at": None,
                 "told_gone": False, "undone": None, **kept}
 
     def _show(self, **changed: Any) -> None:
@@ -210,6 +210,9 @@ class Faults:
         in_session = look["report"] is not None and look["report"].get("session") is not None
         if ago < SEEN_SECONDS or now < look["busy_until"] and not in_session:
             return True, f"the keeper last looked {round(ago)} s ago"
+        if look["away"] is not None and now < look["away"]["until"]:
+            return True, (f"the keeper said it is away until {clock(look['away']['until'], '%H:%M')} "
+                          f"at the latest ({look['away']['why']})")
         return False, f"the keeper last looked {round(ago / 60)} minutes ago"
 
     def gone(self, now: float, since: float) -> tuple[bool, str]:
@@ -382,6 +385,12 @@ class Faults:
         logger.info("fault %s answered by the keeper: %s", id, verdict)
         return fault
 
+    def away(self, seconds: float, why: str) -> dict[str, Any]:
+        """The keeper is about to be gone for up to `seconds`, as it means to be."""
+        away = {"until": time.time() + seconds, "why": why}
+        self._show(away=away)
+        return away
+
     # --- the coordinator ------------------------------------------------------------------
     def told(self, id: str, machine_tab: str) -> None:
         with _lock:
@@ -395,20 +404,6 @@ class Faults:
         return [f for f in self.all()
                 if f["status"] in (*VERDICTS, AWAITING) and f["told"] is None
                 or f["status"] == AWAITING and f["told"] != machine_tab]
-
-    def stranded(self, now: float, since: float) -> tuple[list[dict[str, Any]], str]:
-        """The faults still waiting while the keeper is `gone` that the machine tab has not
-        been told of, and when the keeper last looked."""
-        gone, when = self.gone(now, since)
-        if not gone:
-            return [], when
-        return [f for f in self.all() if f["status"] in WAITING and f["stranded"] is None], when
-
-    def told_stranded(self, id: str, machine_tab: str) -> None:
-        with _lock:
-            fault = self.get(id)
-            fault["stranded"] = machine_tab
-            self._save(fault)
 
     # --- what the machine tab can read ----------------------------------------------------
     def line(self, now: float) -> str:
@@ -542,18 +537,6 @@ def _feature_answer(fault: dict[str, Any]) -> str:
             f"it again only with something new about it.")
 
 
-def stranded_message(fault: dict[str, Any], when: str) -> str:
-    """A fault still waiting with no keeper reachable, as the machine tab is told it."""
-    if fault["kind"] == "feature":
-        return (f"From the daemon: no keeper is reachable for feature {fault['id']} "
-                f"({fault['title']}) — {when} — so it is not being built. A keeper that comes "
-                f"back takes it, and you are told its answer.")
-    tabs = ", ".join(fault["affects"]) or "none named"
-    return (f"From the daemon: no keeper is reachable for fault {fault['id']} "
-            f"({fault['title']}) — {when} — so it is not being fixed. " + _around(tabs)
-            + " A keeper that comes back takes it, and you are told its answer.")
-
-
 def taken_message(fault: dict[str, Any]) -> str:
     return (f"The keeper took {fault['kind']} {fault['id']} ({fault['title']}): a session on it is "
             "starting. Its notes reach you as it works; `keeper` with `session` \"latest\" shows its "
@@ -571,11 +554,20 @@ def undone_message(undone: dict[str, Any]) -> str:
             f"{undone['back_on']}, without what the other brought.")
 
 
-def liveness_message(state: str, when: str) -> str:
+def liveness_message(state: str, when: str, waiting: list[dict[str, Any]]) -> str:
+    """The keeper gone or back; gone, with what is `waiting` for it and so not being worked on."""
     if state == "back":
         return f"From the daemon: the keeper is reachable again ({when}). `keeper` shows it."
-    return (f"From the daemon: no keeper is reachable ({when}). Until one looks, nothing outside "
+    said = (f"From the daemon: no keeper is reachable ({when}). Until one looks, nothing outside "
             "this machine repairs it or takes what you file; a bug you meet in RaiGolmi you work "
             "around. Tell the owner when they are next here: the keeper is turned on under "
             "Settings → Keeper in RaiGolmi's window, and needs Docker Desktop running on the "
             "Windows PC. You are told when one looks.")
+    if not waiting:
+        return said
+    named = "".join(f"\n- {f['kind']} {f['id']} ({f['title']})"
+                    + (f"; tabs you named for it: {', '.join(f['affects'])}" if f["affects"] else "")
+                    for f in waiting)
+    return (said + f"\n\nStill waiting for it, and not being worked on:{named}\n\nWhether a tab you "
+            "paused for one can go on around it is yours to decide; `resume` each that can. A keeper "
+            "that comes back takes them, so do not file them again, and you are told its answers.")

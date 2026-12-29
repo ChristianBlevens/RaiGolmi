@@ -120,21 +120,40 @@ def test_an_answer_after_a_machine_tab_handover_reaches_its_successor(h):
     assert faults.Faults(h.paths, h.events).get(id)["told"] == successor
 
 
-def test_a_fault_left_waiting_by_a_keeper_gone_is_said_once_with_the_fallback(h):
+def test_a_keeper_gone_is_one_notice_naming_every_fault_it_left_waiting(h):
     m = Machine(h)
     m.tab(MACHINE)["manage"](tab=BODY)
     m.tab(MACHINE)["pause"](tab=BODY)
     faults.Faults(h.paths, h.events).seen()
-    id = m.tab(MACHINE)["report_fault"](title="jobs leak", body="job_stop: no such job",
-                                        affects=[BODY])["fault"]
+    first = m.tab(MACHINE)["report_fault"](title="jobs leak", body="job_stop: no such job",
+                                           affects=[BODY])["fault"]
+    second = m.tab(MACHINE)["report_fault"](title="notices replayed", body="twice")["fault"]
+    before = len(m.queued(MACHINE))
     m.coordinator.tick(time.time())
-    assert told_of(m, MACHINE, id) == [], "a reachable keeper has it"
-    gone = time.time() + faults.SEEN_SECONDS + 1
-    m.coordinator.tick(gone)
-    [told] = told_of(m, MACHINE, id)
-    assert "no keeper is reachable" in told and "Work around it" in told and BODY in told
-    m.coordinator.tick(gone + 60)
-    assert len(told_of(m, MACHINE, id)) == 1, "said once"
+    assert len(m.queued(MACHINE)) == before, "a reachable keeper has them"
+    gone = max(time.time(), m.coordinator._started) + faults.SEEN_SECONDS + 1
+    for after in (0, 60):
+        m.coordinator.tick(gone + after)
+    [told] = [q["content"] for q in m.queued(MACHINE)[before:]]
+    assert "no keeper is reachable" in told and first in told and second in told
+    assert BODY in told and "`resume`" in told
+
+
+def test_a_keeper_away_as_it_said_is_not_gone_until_it_stays_away(h):
+    m = Machine(h)
+    api = keeper(h, m)
+    api["keeper_seen"]()
+    m.tab(MACHINE)["report_fault"](title="jobs leak", body="no such job")
+    api["keeper_away"](seconds=1200, why="a Docker drill")
+    now = time.time()
+    before = len(m.queued(MACHINE))
+    m.coordinator.tick(now + 1100)
+    assert len(m.queued(MACHINE)) == before
+    reachable, when = faults.Faults(h.paths, h.events).keeper_reachable(now + 1100)
+    assert reachable and "a Docker drill" in when
+    m.coordinator.tick(now + 1300)
+    [told] = [q["content"] for q in m.queued(MACHINE)[before:]]
+    assert "no keeper is reachable" in told
 
 
 def test_a_feature_is_filed_pausing_nothing_and_its_answer_is_told(h):
@@ -279,6 +298,7 @@ def test_rai_keeper_speaks_to_the_daemon(h, monkeypatch, capsys):
     assert [n["text"] for n in rai("notes", id, "--read", "2")["notes"]] == ["found it", "safe now"]
     assert rai("report", '{"state": "healthy"}')["ok"]
     assert [f["id"] for f in rai("waiting")["faults"]] == [id]
+    assert rai("away", "1200", "a drill")["why"] == "a drill"
     assert rai("undone", "abc-drill", "def", "no ssh")["back_on"] == "def"
     assert rai("status", id)["filed"]["notes"][1]["read_at"] is not None
 

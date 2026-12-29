@@ -13,7 +13,7 @@ carries `deliver`, which its channel holds until its turn ends (`channel.py`):
 - the keeper's answer to a fault in RaiGolmi the machine tab filed with `report_fault`
   (`faults.py`), so it resumes the tabs it paused for it and, of a fix, accepts it or sends it
   back; before that, that the keeper took it and each note its session sends; and, once each,
-  that no keeper is reachable and that one is again, that an upgrade waits on jobs, and which,
+  that no keeper is reachable, with what waits for it, and that one is again, that an upgrade waits on jobs, and which,
   and that one was undone.
 
 The machine tab's own verbs (`methods`) are refused to every other tab: the views of a
@@ -79,7 +79,7 @@ from . import api, documents, history, limits, machinecopy
 from .channel import DIRECTED, KEEPER_NOTE, Channels, HandedOn, Message
 from .events import Event, EventLog
 from .faults import (KEEPER, MACHINE, NOTES_SHOWN, SESSION_TURNS, Faults, answer_message, liveness_message,
-                     note_message, stranded_message, taken_message, undone_message)
+                     note_message, taken_message, undone_message)
 from .intent import Run, TabIntent
 from .library import Library, run_id, save_from_tab
 from .localtime import clock
@@ -674,10 +674,9 @@ class Coordinator:
         """Each managed tab whose time has run out: its wrap-up pushed, unless a handover
         already has it making its documents ready; given back once they are, or at once
         while it is held for the user, who has it as it stands. A run gone idle woken, and a
-        keeper gone or back, and a fault left waiting by one gone, said."""
+        keeper gone or back said."""
         self._wake_if_idle(now)
         self._tell_liveness(now)
-        self._tell_stranded(now)
         for tab in list(self.session.intent.tabs.values()):
             if not tab.managed or tab.status == "paused" or not self._time_up(tab, now):
                 continue
@@ -919,20 +918,8 @@ class Coordinator:
         state, when = self.faults.liveness(now, self._started)
         if state is not None:
             self._to_machine("keeper", "coordinator.keeper_liveness",
-                             liveness_message(state, when), why="keeper")
+                             liveness_message(state, when, self.faults.waiting()), why="keeper")
             self.faults.told_liveness(state)
-
-    def _tell_stranded(self, now: float) -> None:
-        """A fault still waiting while no keeper is reachable, said once to the machine tab
-        that is open, with the fallback a `not_fixed` answer gives (`faults.stranded`)."""
-        machine = self.session.intent.machine_tab()
-        if machine is None:
-            return
-        stranded, when = self.faults.stranded(now, self._started)
-        for fault in stranded:
-            self._to_machine(fault["id"], "coordinator.fault_stranded",
-                             stranded_message(fault, when), why="fault")
-            self.faults.told_stranded(fault["id"], machine.tab_id)
 
 
 def methods(session: "Session", questions: Questions, channels: Channels,
@@ -993,7 +980,6 @@ def methods(session: "Session", questions: Questions, channels: Channels,
             return {"fault": fault["id"], "keeper": "reachable", "next": (
                 f"Filed; {when}, and takes it at its next look. You are told its answer: "
                 "`resume` the tabs you paused for it when it says the fix is in.")}
-        store.told_stranded(fault["id"], caller)    # this answer is the telling
         return {"fault": fault["id"], "keeper": "unreachable", "next": (
             f"Filed, but no keeper is reachable ({when}): work around it. A keeper that "
             "comes back takes it, and you are told its answer.")}
@@ -1006,7 +992,6 @@ def methods(session: "Session", questions: Questions, channels: Channels,
         if reachable:
             return {"feature": feature["id"], "keeper": "reachable", "next": (
                 f"Filed; {when}, and builds it once no fault waits. You are told its answer.")}
-        store.told_stranded(feature["id"], caller)    # this answer is the telling
         return {"feature": feature["id"], "keeper": "unreachable", "next": (
             f"Filed, but no keeper is reachable ({when}): tell the owner. A keeper that comes "
             "back takes it, and you are told its answer.")}
@@ -1024,8 +1009,6 @@ def methods(session: "Session", questions: Questions, channels: Channels,
         store = Faults(session.paths, session.events)
         store.send_back(id, evidence)
         reachable, when = store.keeper_reachable(time.time())
-        if not reachable:
-            store.told_stranded(id, caller)    # this answer is the telling
         return {"id": id, "status": "open", "keeper": "reachable" if reachable else "unreachable",
                 "next": f"Open again; {when}. Its next session on it starts from your evidence, "
                         "and you are told its answer."}

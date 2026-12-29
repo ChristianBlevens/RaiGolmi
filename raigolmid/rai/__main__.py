@@ -1471,6 +1471,8 @@ def cmd_keeper(args) -> int:
     client = _client()
     if args.verb == "seen":
         result = client.call("keeper_seen", busy_seconds=args.busy)
+    elif args.verb == "away":
+        result = client.call("keeper_away", seconds=args.seconds, why=args.why)
     elif args.verb == "take":
         result = client.call("keeper_take", id=args.id, busy_seconds=args.busy)
     elif args.verb == "status":
@@ -1659,6 +1661,9 @@ def build_parser() -> argparse.ArgumentParser:
     v = verbs.add_parser("seen", help="the keeper's: it looked; the faults waiting, and the plan")
     v.add_argument("--busy", type=float, default=0,
                    help="seconds it may not look again for: a session")
+    v = verbs.add_parser("away", help="the keeper's: it is about to be gone, as it means to be")
+    v.add_argument("seconds", type=float, help="how long at most")
+    v.add_argument("why")
     v = verbs.add_parser("take")
     v.add_argument("id")
     v.add_argument("--busy", type=float, default=0)
