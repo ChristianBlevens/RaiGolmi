@@ -7,7 +7,7 @@ PartOf=sway-session.target
 StartLimitIntervalSec=0
 
 [Service]
-# Ready once reconciled (sd_notify), which is what raigolmi-drop-rollback waits on. A first
+# Ready once reconciled (sd_notify), which is what raigolmi-image-proven waits on. A first
 # boot builds for minutes before that, so no start timeout.
 Type=notify
 NotifyAccess=main

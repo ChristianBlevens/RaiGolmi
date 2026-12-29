@@ -6,9 +6,11 @@ recognised without a build, and a `bootc upgrade` that changes the sources gets 
 
 The disk carries all of them as one archive under `/usr` (`ARCHIVE`), built from the very tree
 the disk ships (`python -m raigolmid.hostimages` names them; `host/ci/build-local.sh`), so the
-tags inside it are the tags asked for here. A missing tag loads the archive once, and only a tag
-it does not carry is built: every face compositor, since the product ships no face. Not baked
-into Docker's storage:
+tags inside it are the tags asked for here. A missing tag it carries loads the archive, once; one
+it does not carry is built, as every face compositor is, since the product ships no face. A load
+moves every tag in it to its own build, which leaves an image a container runs held under no name
+until that container goes, so it is never done for an image it cannot bring. Not baked into
+Docker's storage:
 that is `/var`, which bootc seeds only at install, so every upgrade after the first would run
 images older than the daemon; `/usr` is replaced wholesale.
 
@@ -16,10 +18,13 @@ A build needs the network (`fedora:44` and dnf), as a body's does.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
 import logging
 import os
 import sys
+import tarfile
 import threading
 import time
 from dataclasses import dataclass
@@ -173,11 +178,17 @@ _LOAD = threading.Lock()
 _LOADED: set[Path] = set()
 
 
-def _load_archive(runtime: ContainerRuntime) -> bool:
-    """Load the disk's archive if there is one and it has not been loaded. Whether one exists."""
-    archive = archive_path()
-    if not archive.is_file():
-        return False
+@functools.lru_cache(maxsize=1)
+def _carried(archive: Path) -> frozenset[str]:
+    """The tags the archive holds, from the manifest `podman save` writes in it, as Docker names
+    them once loaded."""
+    with tarfile.open(archive, "r:") as tar:
+        listed = json.load(tar.extractfile("manifest.json"))
+    return frozenset(tag.removeprefix("docker.io/") for image in listed for tag in image["RepoTags"])
+
+
+def _load_archive(runtime: ContainerRuntime, archive: Path) -> None:
+    """Load the disk's archive if it has not been loaded."""
     with _LOAD:
         if archive not in _LOADED:
             logger.info("loading the host images from %s", archive)
@@ -188,7 +199,6 @@ def _load_archive(runtime: ContainerRuntime) -> bool:
                         archive, time.monotonic() - started)
             # A load can put back an older tag of an image already swept.
             superseded.sweep_again(runtime)
-    return True
 
 
 def present(runtime: ContainerRuntime, image: HostImage) -> bool:
@@ -204,15 +214,18 @@ def ensure(runtime: ContainerRuntime, image: HostImage) -> str:
     if runtime.image(tag) is not None:
         superseded.drop_older(runtime, tag)
         return tag
-    if _load_archive(runtime):
-        if runtime.image(tag) is not None:
-            superseded.drop_older(runtime, tag)
-            return tag
-        if image.context.is_relative_to(DEFAULT_SOURCE) and not image.buildargs:
+    archive = archive_path()
+    if archive.is_file():
+        if tag in _carried(archive):
+            _load_archive(runtime, archive)
+            if runtime.image(tag) is not None:
+                superseded.drop_older(runtime, tag)
+                return tag
+        elif image.context.is_relative_to(DEFAULT_SOURCE) and not image.buildargs:
             # Its sources are the disk's own, so the archive was built from them: this is a
             # disk whose archive and tree disagree, and the build below only hides it.
             logger.warning("%s carries no %s although its sources are the disk's own; "
-                           "building it", archive_path(), tag)
+                           "building it", archive, tag)
     if not image.containerfile.is_file():
         raise HostImageError(
             f"{image.containerfile} does not exist, so {image.name} cannot be built")

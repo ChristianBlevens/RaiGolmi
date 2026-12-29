@@ -55,8 +55,9 @@ def drop_older(runtime: ContainerRuntime, tag: str) -> None:
                 try:
                     runtime.remove_image(old)
                 except ImageInUse:
-                    superseded.held.add(old)
-                    logger.info("holding %s until its container goes", old)
+                    if old not in superseded.held:
+                        superseded.held.add(old)
+                        logger.info("holding %s until its container goes", old)
                     continue
                 superseded.held.discard(old)
                 removed = True

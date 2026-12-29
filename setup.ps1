@@ -120,7 +120,7 @@ $short = Short-Release $release.Revision
 Update-Checkout $package $release.Revision
 
 if ((Test-Path $disk) -and (Test-Path $exe) -and $installed -eq $release.Revision) {
-    if ($upgrade) { Remove-Item $upgradeRecord, $lastExe -ErrorAction SilentlyContinue }
+    if ($upgrade) { Remove-Item $upgradeRecord -ErrorAction SilentlyContinue }
     if ($closed.Count -eq 0) {
         Write-Host "RaiGolmi is up to date (release $short)."
         exit 0
@@ -148,13 +148,14 @@ if (-not (Test-Path $disk)) {
 # recorded once the machine has proven itself on it.
 $tries = if ($upgrade -and $upgrade.release -eq $release.Revision) { $upgrade.tries + 1 } else { 1 }
 if ($tries -gt 3) { Fail "The upgrade to release $short was cut off 3 times, so it is not taken up again. The machine keeps what it runs." }
-$upgrade = @{ release = $release.Revision; image = $host_image; stage = 'download'; tries = $tries }
+$upgrade = @{ release = $release.Revision; image = $host_image; stage = 'download'; tries = $tries
+              launcher = [bool]($upgrade -and $upgrade.launcher) }
 Record-Stage 'download'
 $next = "$exe.next"
 Download $token $release.Files['RaiGolmi.exe'] $next
-# With no window open the new launcher replaces the old at once, so the one the upgrade opens
-# is the new one, writing its state where this script reads it.
-if (-not (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) { Replace-Launcher $next }
+# A launcher from before state\ kept its ssh files elsewhere, so the machine is opened for the
+# upgrade by the new one, which writes them where this script reads them.
+if (-not (Test-Path $sshConfig) -and -not (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) { Replace-Launcher $next }
 Record-Disk
 Record-Stage 'switch'
 Apply-Upgrade -image $host_image
@@ -168,13 +169,11 @@ if ((Test-Path $next) -and (Get-FileHash $next).Hash -ne (Get-FileHash $exe).Has
 Remove-Item $next -ErrorAction SilentlyContinue
 Record-Stage 'trial'
 if (Owner-Closed) { Interrupted 'The new release is in place and has not been started yet.' }
-Open-RaiGolmi "Release $short is in place."
 Write-Host 'Waiting for the machine to prove itself on it...'
-$why = Wait-Proven
+$why = Try-Machine "Release $short is in place."
 if (-not $why -and $booted -ne $host_image) { $why = "the machine went back to $booted by itself" }
 if ($why) { Undo-Upgrade $why }
 End-Trial
 Record-Release $release.Revision
 Remove-Item $upgradeRecord
-Remove-Item $lastExe -ErrorAction SilentlyContinue
 Write-Host "Updated to release $short, with everything on the machine kept."

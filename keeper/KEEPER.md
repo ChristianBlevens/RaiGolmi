@@ -56,8 +56,8 @@ steps, and its notes say where the next session picks it up.
 - **Reach the VM with the keeper's key** (not `spikes/lib/vm/vm.py`'s, where that exists):
   `python3 /work/RaiGolmi/keeper/keeper.py vm '<command>' [timeout-s]` (default 60 s), or
   `ssh -i /root/.ssh/keeper_ed25519 -p <port> agent@host.docker.internal` (and `scp -P`), the
-  port from qemu.log's `hostfwd=tcp:127.0.0.1:<port>-:22`. The key is let in from the launcher's
-  boot after the keeper first started; when ssh refuses it, `docs/driving-the-vm.md § When the
+  port from qemu.log's `hostfwd=tcp:127.0.0.1:<port>-:22`. The key is let in within
+  seconds of the keeper's first start while the launcher runs the machine, and at boot; when ssh refuses it, `docs/driving-the-vm.md § When the
   guest refuses ssh` still works.
 - Your clones, `/root/RaiGolmi` and any other repository (`raigolmi-packages`), live under
   `/root`, which outlives the container; clone one there when it is missing.
@@ -89,7 +89,8 @@ the machines' branches.
   so this machine's upgrades install your branch (`setup.ps1`); the owner of a fork makes its
   package public once.
 - **A drill of going back**, only when the owner asks for one: `gh workflow run publish.yml -f
-  drill=true` on a commit already published and running makes `<commit>-drill`, which cannot start.
+  drill=image` on a commit already published and running makes `<commit>-drill`, whose image cannot
+  start; `-f drill=launcher` makes `<commit>-drill-launcher`, whose launcher Windows cannot run.
   Name it in `/launcher/channel.txt`, request the upgrade, and put the channel back as soon as setup
   has started on it (`setup.log`'s "Switching the machine to").
 - **As few upgrades as the work allows.** An upgrade restarts the machine and cuts off what
@@ -106,7 +107,12 @@ Ask the launcher, never Windows directly:
 `upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
 (`latest`, built from main, without one), and the machine closes and reopens. Setup then waits for
 the machine to prove itself on the new image and otherwise puts the image and the launcher before
-it back; its last line, in `last_request` once it ends, says which. An upgrade cut off, by the
+it back; its last line, in `last_request` once it ends, says which. A launcher that fails later is
+put back by the scheduled door, which runs from the last one that worked
+(`windows/RaiGolmi.last.exe`): qemu.log says `door: ...`, the failed one is kept as
+`windows/RaiGolmi.failed.exe`, and the machine tab is told. The OS image before the running one
+stays in the machine until the next upgrade: to go back to it, `sudo bootc rollback` in the VM, then
+`request restart`. An upgrade cut off, by the
 owner closing the window for one, leaves `/launcher/upgrade.json` naming its stage, and the
 launcher takes it up again five minutes after its next start. The launcher deletes a request it took and records the outcome in
 launcher.json's `last_request`; with no launcher running, its scheduled door takes it within

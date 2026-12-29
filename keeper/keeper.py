@@ -358,8 +358,8 @@ def vm_port(paths: Paths) -> int:
 
 def ensure_key(paths: Paths) -> None:
     """The keeper's own key, made once on the persistent home, and its public half in the
-    launcher's authorized_keys, which the guest is handed at boot: it lets the keeper in from
-    the launcher's next boot."""
+    launcher's authorized_keys, which the guest is handed at boot and, while it runs, within
+    seconds of a change (RaiGolmi.cs Window.TendGuest)."""
     if not paths.key.exists():
         paths.key.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "raigolmi-keeper",
@@ -373,7 +373,7 @@ def ensure_key(paths: Paths) -> None:
     lead = "" if existing == "" or existing.endswith("\n") else "\n"
     with paths.authorized_keys.open("a", encoding="utf-8", newline="\n") as fh:
         fh.write(f"{lead}{public}\n")
-    logger.info("added the keeper's key to %s; the launcher's next boot lets it in", paths.authorized_keys)
+    logger.info("added the keeper's key to %s; the launcher hands it to the machine", paths.authorized_keys)
 
 
 def connect(paths: Paths):

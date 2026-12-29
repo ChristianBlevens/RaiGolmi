@@ -27,8 +27,9 @@ $upgrade = $null
 # Set by the launcher when a person closes its window, and held by setup.ps1 while it runs; none
 # in the build scripts, which a person runs.
 $closedByOwner = $null
-# The launcher an upgrade replaced, put back when the upgrade does not prove itself.
-$lastExe = "$exe.last"
+# The last launcher that worked before this one: put back when an upgrade does not prove itself
+# (Undo-Upgrade), and later by the keeper's door, which runs from it (windows\LastGood.cs).
+$lastExe = Join-Path $repo 'windows\RaiGolmi.last.exe'
 $sshExe = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
 $sshConfig = Join-Path $state 'ssh_config'
 
@@ -88,7 +89,8 @@ function Record-Stage([string]$stage) {
 function Read-Upgrade {
     if (-not (Test-Path $upgradeRecord)) { return $null }
     $read = Get-Content $upgradeRecord -Raw | ConvertFrom-Json
-    return @{ release = $read.release; image = $read.image; stage = $read.stage; tries = $read.tries }
+    return @{ release = $read.release; image = $read.image; stage = $read.stage; tries = $read.tries
+              launcher = [bool]$read.launcher }
 }
 
 # A bash script run as root in the machine. In base64, because Windows PowerShell passes a double
@@ -108,7 +110,9 @@ function In-Machine([string]$script, [string]$argument) {
 # A new image gets one boot to prove itself. GRUB counts it, so an image that does not even reach
 # ssh is left by turning the machine off and on. bootupd's grub.cfg reads custom.cfg last, after
 # the boot entries, of which the newest is 0. The count moves only while two images are there:
-# with one, entry 1 is the firmware's settings.
+# with one, entry 1 is the firmware's settings. Before the new image is written in, the second is
+# the one kept from the upgrade before (host/systemd/image-proven.sh), and the count is cleared
+# when the running image proves itself again.
 $armTrial = @'
 set -eu
 mount -o remount,rw /boot
@@ -167,18 +171,23 @@ done
 '@
 
 # Waits for the machine to prove itself, which is raigolmid ready, what the machine's own
-# raigolmi-drop-rollback.service goes by. Returns why it did not, or $null, with the image it runs
-# in $script:booted.
+# raigolmi-image-proven.service goes by. Returns why it did not, or $null, with the image it runs
+# in $script:booted. A launcher that is not there for a minute has failed: one that restarts the
+# machine starts the next before it ends.
 $silentMost = 10
 $readyMost = 40
+$goneMost = 1
 function Wait-Proven {
     $ErrorActionPreference = 'Continue'
     $script:booted = $null
     $silent = (Get-Date).AddMinutes($silentMost)
     $ready  = (Get-Date).AddMinutes($readyMost)
+    $gone   = (Get-Date).AddMinutes($goneMost)
     while ($true) {
         Start-Sleep -Seconds 5
         if (Owner-Closed) { Interrupted 'The new image had not proven itself yet.' }
+        if (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) { $gone = (Get-Date).AddMinutes($goneMost) }
+        elseif ((Get-Date) -gt $gone) { return 'its launcher did not stay open' }
         $said = & $sshExe -n -F $sshConfig raigolmi 'sudo bootc status --json --booted && echo && systemctl --user show raigolmid.service -p ActiveState -p NRestarts' 2>$null
         if ($LASTEXITCODE -eq 0) {
             $silent = (Get-Date).AddMinutes($silentMost)
@@ -193,11 +202,23 @@ function Wait-Proven {
     }
 }
 
-# The trial is over and the image that runs is the one kept: one waiting ahead of it is dropped.
-function End-Trial {
-    # rpm-ostree refuses while the machine's own drop-rollback holds it, which is
+# Opens the machine and waits for it to prove itself; why it did not, or $null. Windows refuses to
+# start a launcher that is no program at all, which is this release's failure and not setup's.
+function Try-Machine([string]$said) {
+    $script:booted = $null
+    try { Open-RaiGolmi $said | Out-Host }
+    catch { return "its launcher could not be started ($($_.Exception.Message))" }
+    return Wait-Proven
+}
+
+# The trial is over and the image that runs is the one kept: one waiting ahead of it is dropped,
+# and with `$undone` the undone release's wherever it waits. The one before a proven image stays,
+# to go back to, until the next upgrade writes its own in.
+function End-Trial([switch]$undone) {
+    $drop = if ($undone) { '-p -r' } else { '-p' }
+    # rpm-ostree refuses while the machine's own image-proven holds it, which is
     # seconds on a quiet machine and can be minutes on a busy first boot.
-    In-Machine ('mount -o remount,rw /boot && for try in $(seq 30); do rpm-ostree cleanup -p && exec grub2-editenv - unset raigolmi_trial; ' +
+    In-Machine ("mount -o remount,rw /boot && for try in `$(seq 30); do rpm-ostree cleanup $drop && exec grub2-editenv - unset raigolmi_trial; " +
                 'sleep 10; done; exit 1') | Out-Host
     if ($LASTEXITCODE -eq 255) { Interrupted 'The connection to the machine ended.' }
     if ($LASTEXITCODE -ne 0) { Fail "The machine runs, and its boot entries could not be settled (ssh exited $LASTEXITCODE)." }
@@ -217,23 +238,40 @@ function Tell-Undone([string]$why) {
     if ($LASTEXITCODE -ne 0) { Write-Host "The machine was not told that its upgrade was undone (ssh exited $LASTEXITCODE): $said" -ForegroundColor Yellow }
 }
 
+# The launcher from before the upgrade put back over the one it brought, whose processes would
+# hold the file: one that hung, or that the keeper's door started. It stays the last that worked.
+function Restore-Launcher {
+    if (-not $script:upgrade.launcher) { return }
+    foreach ($try in 1..5) {
+        Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        try { Copy-Item -Force $lastExe $exe; return }
+        catch { if ($try -eq 5) { throw } }
+        Start-Sleep -Seconds 2
+    }
+}
+
 # Back to the image and the launcher from before the upgrade. The trial's one boot is spent, so
-# the machine's next one is on the image before; a boot the launcher never reached was not
-# counted, so it can take a second. The upgrade has then failed, with the machine running.
+# the machine's next one is on the image before. A boot the new launcher never reached was not
+# counted, so the launcher before starts the new image, which may be a good one: the machine is
+# then told to go back. The upgrade has then failed, with the machine running.
 function Undo-Upgrade([string]$why) {
     $short = Short-Release $script:upgrade.release
     Write-Host "Release $short did not prove itself: $why. Going back to the one before it..." -ForegroundColor Yellow
     Record-Stage 'undo'
     foreach ($try in 1..3) {
-        Close-RaiGolmi 'to go back to the release before'
-        if (Test-Path $lastExe) { Move-Item -Force $lastExe $exe }
+        Close-RaiGolmi 'to go back to the release before' -force
+        Restore-Launcher
         if (Owner-Closed) { Interrupted 'The release before is put back at the next start.' }
-        Open-RaiGolmi 'Starting the release before.'
-        $still = Wait-Proven
+        $still = Try-Machine 'Starting the release before.'
         if (-not $still -and $script:booted -ne $script:upgrade.image) {
-            End-Trial
+            End-Trial -undone
             Tell-Undone $why
             Fail "The upgrade to release $short failed: $why. The machine is back on the release before it, and running."
+        }
+        if (-not $still) {
+            $still = "it still runs $($script:booted)"
+            Write-Host 'The new image started with the launcher before it. Choosing the image before...'
+            In-Machine 'mount -o remount,rw /boot && bootc rollback && grub2-editenv - unset raigolmi_trial' | Out-Host
         }
     }
     Fail "The upgrade to release $short failed: $why. The machine did not come back on the release before it either: $still."
@@ -243,31 +281,45 @@ function Undo-Upgrade([string]$why) {
 # Proven, it is kept. Back on the image before, the trial was spent by whatever cut it off, not by
 # the image, so the upgrade is done again.
 function Finish-Trial {
-    if (-not (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) { Open-RaiGolmi 'An upgrade was cut off.' }
     Write-Host 'Waiting for the machine to prove itself...'
-    $why = Wait-Proven
+    $why = Try-Machine 'An upgrade was cut off.'
     if ($script:booted -eq $script:upgrade.image -and -not $why -and $script:upgrade.stage -ne 'undo') {
         End-Trial
         if ($script:upgrade.stage -eq 'trial') { Record-Release $script:upgrade.release }
+        $script:upgrade.launcher = $false
         return
     }
     if (-not $why -and $script:booted -ne $script:upgrade.image) {
-        End-Trial
+        End-Trial -undone:($script:upgrade.stage -eq 'undo')
         if ($script:upgrade.stage -eq 'undo') {
             Tell-Undone 'it did not prove itself, and going back was cut off and finished later'
             Fail "The upgrade to release $(Short-Release $script:upgrade.release) failed, and the machine is back on the release before it."
         }
+        $script:upgrade.launcher = $false
         return
     }
     if (-not $why) { $why = 'it was being undone' }
     Undo-Upgrade $why
 }
 
-# The new launcher over the old, which is kept for Undo-Upgrade. Only a different one: an upgrade
-# done again must not keep the new launcher as the one to go back to.
+# The new launcher over the old, which has worked and is kept as the last that did. One this
+# upgrade already put in place has not proven itself (`launcher` in its record, from its first try
+# to its last), so it is never the one kept. The keeper's door runs from the kept one for a moment
+# every five minutes, and Windows does not replace a program that runs.
 function Replace-Launcher([string]$next) {
-    if ((Test-Path $exe) -and (Get-FileHash $exe).Hash -ne (Get-FileHash $next).Hash) {
-        Move-Item -Force $exe $lastExe
+    if ((Test-Path $exe) -and (Get-FileHash $exe).Hash -eq (Get-FileHash $next).Hash) {
+        Remove-Item $next
+        return
+    }
+    if ((Test-Path $exe) -and -not $script:upgrade.launcher) {
+        Copy-Item -Force $exe "$lastExe.partial"
+        foreach ($try in 1..60) {
+            try { Move-Item -Force "$lastExe.partial" $lastExe; break }
+            catch { if ($try -eq 60) { throw } }
+            Start-Sleep -Seconds 2
+        }
+        $script:upgrade.launcher = $true
+        Record-Stage $script:upgrade.stage
     }
     Move-Item -Force $next $exe
 }
@@ -423,15 +475,24 @@ function Apply-Upgrade([string]$image, [string]$archive) {
 # closes records itself as upgrading: its keeper door leaves it closed while setup runs, and
 # starts it once setup has ended without opening it (RaiGolmi.cs Keeper.DoorReason). The event
 # exists only while setup closes the window, which is how the launcher tells this close from a
-# person's, made while setup runs (Keeper.SetupCloses).
-function Close-RaiGolmi([string]$why) {
+# person's, made while setup runs (Keeper.SetupCloses). With `-force`, one that has no window to
+# close or does not end is ended, and QEMU with it (Native.KillOnClose): a release being undone.
+function Close-RaiGolmi([string]$why, [switch]$force) {
     $closing = [System.Threading.EventWaitHandle]::new($true, 'ManualReset', 'Local\RaiGolmi-setup-closing')
     try {
         foreach ($p in Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue) {
-            if (-not $p.CloseMainWindow()) { Fail "RaiGolmi has no window to close; close it, then open it again $why." }
+            if ($p.CloseMainWindow()) { continue }
+            if (-not $force) { Fail "RaiGolmi has no window to close; close it, then open it again $why." }
+            Write-Host 'RaiGolmi has no window to close, so it is ended.'
+            Stop-Process -Force -InputObject $p -ErrorAction SilentlyContinue
         }
         # The launcher powers off a guest that takes over five minutes (RaiGolmi.cs SetupShutdown).
         Wait-Process -Name RaiGolmi -Timeout 360 -ErrorAction SilentlyContinue
+        if ($force -and (Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue)) {
+            Write-Host 'RaiGolmi did not close, so it is ended.'
+            Get-Process -Name RaiGolmi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Wait-Process -Name RaiGolmi, qemu-system-x86_64w -Timeout 30 -ErrorAction SilentlyContinue
+        }
     } finally {
         $closing.Dispose()
     }

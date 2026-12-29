@@ -1,0 +1,13 @@
+# An image proves itself by its raigolmid answering: raigolmid.service is ready only once it has
+# reconciled (host/systemd/image-proven.sh).
+[Unit]
+Description=End this OS image's trial once its raigolmid has answered
+Requires=raigolmid.service
+After=raigolmid.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sudo -n /usr/libexec/raigolmi/image-proven
+
+[Install]
+WantedBy=sway-session.target

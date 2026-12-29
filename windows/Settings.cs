@@ -279,15 +279,15 @@ sealed class Settings
 
     public const string DoorTask = "RaiGolmi keeper door";
 
-    // A task that runs this exe with --keeper-door every five minutes while the user is signed
-    // in, in their session so the window appears on their desktop. It is registered again at
-    // every start while the keeper is on, as the Run value is, so it names where this exe is now,
-    // and removed when the keeper is turned off. Registered through
+    // A task that runs the last launcher that worked (LastGood) with --keeper-door every five
+    // minutes while the user is signed in, in their session so the window appears on their desktop.
+    // It is registered again at every start while the keeper is on, as the Run value is, so it names
+    // where the folder is now, and removed when the keeper is turned off. Registered through
     // the Task Scheduler API rather than schtasks.exe: an interactive-token logon with an empty
     // user and password stores no password and asks for none (ITaskFolder::RegisterTask), and
     // the XML sets what schtasks cannot. A task's defaults never start it on battery, stop it on
-    // unplugging, and run it below normal priority (7), which QEMU would inherit: the door
-    // becomes the launcher it starts, so it runs at normal priority with no time limit.
+    // unplugging, and run it below normal priority (7), which the launcher it starts and QEMU
+    // would inherit, so it runs at normal priority with no time limit.
     public void ApplyKeeperDoor()
     {
         try
@@ -296,8 +296,12 @@ sealed class Settings
             service.Connect(null, null, null, null);
             dynamic root = service.GetFolder("\\");
             if (Keeper)
-                root.RegisterTask(DoorTask, DoorXml(), TASK_CREATE_OR_UPDATE, null, null,
+            {
+                LastGood kept = global::Keeper.LastGood();
+                kept.Keep();
+                root.RegisterTask(DoorTask, DoorXml(kept.Last), TASK_CREATE_OR_UPDATE, null, null,
                                   TASK_LOGON_INTERACTIVE_TOKEN, "");
+            }
             else
             {
                 try
@@ -323,9 +327,8 @@ sealed class Settings
 
     // The Task Scheduler schema (learn.microsoft.com, Task Scheduler Schema): a time trigger
     // repeating every five minutes with no duration, which repeats indefinitely.
-    static string DoorXml()
+    static string DoorXml(string exe)
     {
-        string exe = Application.ExecutablePath;
         return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" +
             "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n" +
             "  <RegistrationInfo><Description>Starts RaiGolmi when the keeper asks, or when the " +

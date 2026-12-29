@@ -50,8 +50,8 @@ the only thing anyone should need to do is turn the PC back on if it goes off.
    `raigolmi` package public, since `setup.bat` downloads it without a sign-in. Without a fork
    the keeper keeps its fixes committed in its own clone on the `raigolmi-keeper-home` volume.
 10. Once `windows\authorized_keys` in the RaiGolmi folder has a line ending `raigolmi-keeper`
-    (the keeper writes it when its container first starts), close the RaiGolmi window and open
-    it again, so the machine lets the keeper in.
+    (the keeper writes it when its container first starts), the running machine is handed it
+    within seconds: `windows\qemu.log` says `the guest takes the logins authorized_keys names now`.
 11. Check, a few minutes later: `keeper\outbox\keeper.json` says `healthy`, and
     `keeper\outbox\keeper.log` shows its checks passing.
 

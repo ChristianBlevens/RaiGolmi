@@ -48,34 +48,40 @@ static class Launcher
         Native.SetProcessDPIAware();
         int recoveries = args.Length == 2 && args[0] == RecoverFlag ? int.Parse(args[1]) : 0;
         bool door = args.Length == 1 && args[0] == DoorFlag;
+        bool byDoor = args.Length > 0 && args[0] == LastGood.ByDoor;
         using (var single = new Mutex(false, @"Local\RaiGolmi-launcher"))
         {
             if (!Own(single, recoveries > 0))
             {
                 // The door finds the launcher it would start, and leaves the user's desktop alone.
-                if (!door)
+                if (!door && !byDoor)
                     RaiseRunningInstance();
                 return 0;
             }
-            bool tookStart = false;
-            if (door)
+            bool tookStart = byDoor && args.Length == 2 && args[1] == LastGood.TookStart;
+            // The copy opened by hand starts the launcher too: the machine runs under one name, which
+            // setup and the door know it by.
+            if (door || LastGood.IsThis())
             {
-                string reason;
                 try
                 {
                     // A door outliving its setting (settings.ini edited by hand) opens nothing.
-                    if (!Settings.Load(Machine.Home).Keeper)
+                    if (door && !Settings.Load(Machine.Home).Keeper)
                         return 0;
-                    reason = Keeper.DoorReason(out tookStart);
+                    string reason = door ? Keeper.DoorReason(out tookStart) : "its last good copy was opened";
+                    if (reason == null)
+                        return 0;
+                    Log("door: starting the machine: " + reason);
+                    // For the launcher it starts, which holds it from here on.
+                    single.ReleaseMutex();
+                    Keeper.LastGood().Start(tookStart);
+                    return 0;
                 }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is LauncherError)
                 {
-                    DoorFailed(e.Message, false, recoveries);
+                    DoorFailed(e.Message, tookStart, recoveries);
                     return 1;
                 }
-                if (reason == null)
-                    return 0;
-                Log("door: starting the machine: " + reason);
             }
             Application.EnableVisualStyles();
             // Before Prepare, whose boxes and disk picker make this thread's first controls: Windows
@@ -84,7 +90,7 @@ static class Launcher
             Machine machine;
             try
             {
-                machine = Machine.Prepare(recoveries, door || recoveries > 0);
+                machine = Machine.Prepare(recoveries, byDoor || recoveries > 0);
             }
             catch (Exception e)
             {
@@ -93,7 +99,7 @@ static class Launcher
                 string why = e is LauncherError ? e.Message : "starting the machine failed: " + e;
                 // A box would hold the mutex the door needs until somebody came: a successor and
                 // a launch with the keeper on (the sign-in one among them) may have nobody there.
-                if (door || recoveries > 0 || KeeperSetting())
+                if (byDoor || recoveries > 0 || KeeperSetting())
                     DoorFailed(why, tookStart, recoveries);
                 else
                 {
@@ -114,7 +120,8 @@ static class Launcher
 
     // Passed to the launcher a recovering one starts, with how many recoveries in a row led to it.
     public const string RecoverFlag = "--recovered";
-    // The keeper's door, the scheduled task that starts a launcher when none runs and one should.
+    // The keeper's door, the scheduled task that starts a launcher when none runs and one should
+    // (LastGood).
     public const string DoorFlag = "--keeper-door";
 
     // Whether the keeper setting is on; false for settings that cannot be read, which no launch
@@ -1463,6 +1470,72 @@ class Window : Form
         }
         if (machine.Keeper != null)
             BeginInvoke(new Action(MindKeeper));
+        try
+        {
+            TendGuest();
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        {
+            Note("ssh: what the guest is to be told could not be read: " + e.Message);
+        }
+    }
+
+    // --- what the running guest is handed ----------------------------------------------------
+
+    int tending;
+    string guestRefused;
+
+    // The logins as authorized_keys names them now, when that changed since the guest got them: the
+    // keeper writes its key there whenever it first starts, and boot is the only other time they
+    // are handed over. And that the launcher was put back, once (LastGood). On a thread of its own,
+    // since a guest that is still booting answers late; asked again each Watch tick until it takes it.
+    void TendGuest()
+    {
+        if (machine.Ssh == null || lastStatus == null || shutdownSent || exited)
+            return;
+        string logins = machine.Ssh.Logins();
+        LastGood kept = Keeper.LastGood();
+        bool putBack = File.Exists(kept.PutBackFile);
+        if ((logins == machine.Ssh.Handed && !putBack) || Interlocked.Exchange(ref tending, 1) == 1)
+            return;
+        new Thread(() =>
+        {
+            try
+            {
+                if (logins != machine.Ssh.Handed && Told(machine.Ssh.Run(TakeLogins, logins)))
+                {
+                    machine.Ssh.Handed = logins;
+                    Note("ssh: the guest takes the logins authorized_keys names now");
+                }
+                if (putBack && Told(machine.Ssh.Run(SayPutBack, Keeper.ReleaseSaid(), File.ReadAllText(kept.PutBackFile))))
+                    File.Delete(kept.PutBackFile);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                                      e is System.ComponentModel.Win32Exception)
+            {
+                Note("ssh: the guest could not be told: " + e.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref tending, 0);
+            }
+        }) { IsBackground = true, Name = "tend guest" }.Start();
+    }
+
+    // Over the file systemd-tmpfiles made from the boot credential (host/tmpfiles/raigolmi.conf),
+    // which sshd reads at each login: written beside it and renamed, so no login meets half of it.
+    const string TakeLogins = "printf %s \"$1\" | sudo sh -c 'cat > /run/raigolmi/ssh/agent.new && " +
+                              "mv /run/raigolmi/ssh/agent.new /run/raigolmi/ssh/agent'\n";
+    const string SayPutBack = "rai keeper undone \"$1 (its launcher alone)\" \"$1, with the launcher before it\" \"$2\"\n";
+
+    // Whether it did; what it said when not is logged once.
+    bool Told(Ssh.Result r)
+    {
+        string refused = r.Code == 0 ? null : "ssh exited " + r.Code + ": " + (r.Err + r.Out).Trim();
+        if (refused != null && refused != guestRefused)
+            Note("ssh: the guest did not take what the launcher tells it, and is asked again: " + refused);
+        guestRefused = refused;
+        return refused == null;
     }
 
     // --- the heartbeat: an outside dead-man's switch ------------------------------------------
@@ -2893,18 +2966,31 @@ sealed class Keeper
 
     // --- the door ----------------------------------------------------------------------------
 
+    public static LastGood LastGood()
+    {
+        return new LastGood(Application.StartupPath, Machine.Home, StateFile, Launcher.Log);
+    }
+
+    // The release this machine was last upgraded to (common.ps1 $releaseRecord), as setup says it.
+    public static string ReleaseSaid()
+    {
+        string record = Path.Combine(Machine.Home, "release.txt");
+        string release = File.Exists(record) ? File.ReadAllText(record).Trim() : "";
+        return release.Length < 40 ? "built here" : release.Substring(0, 12) + release.Substring(40);
+    }
+
     // Why the door starts a launcher, or null when it leaves things as they are. Asked holding
     // the launcher's mutex, so no launcher runs: a start or an upgrade request, or a launcher.json
     // that says the machine should be running while the launcher that wrote it is gone (it
     // crashed, Windows restarted under it, or the setup that closed it to upgrade ended without
     // opening it again). A start is taken here; an upgrade is left for the launcher the door
-    // starts. While that setup runs, every request waits: a QEMU started now would hold the
-    // files setup is replacing.
+    // starts. While a setup runs, everything waits for it: a QEMU started now would hold the
+    // files setup is replacing, and a new launcher that ends is setup's to go back from.
     public static string DoorReason(out bool tookStart)
     {
         tookStart = false;
         Written w = Read();
-        if (w.State == "upgrading" && SetupRuns() && DateTime.UtcNow - w.At < UpgradeMost)
+        if (SetupRuns() && DateTime.UtcNow - w.At < UpgradeMost)
             return null;
         string reason = null;
         foreach (Request r in Requests())
@@ -3037,7 +3123,7 @@ sealed class Keeper
         try
         {
             using (Process p = Process.GetProcessById(pid))
-                return p.ProcessName == Process.GetCurrentProcess().ProcessName;
+                return p.ProcessName == global::LastGood.Name;
         }
         catch (ArgumentException)
         {
@@ -3440,6 +3526,8 @@ class Ssh
 {
     const string Host = "raigolmi";
     public string Key, Config, Credential;
+    // The public keys the guest lets in, as it was last handed them.
+    public string Handed;
     // The project folder's transfer\, where ~/Transfer/out empties to: inside the folder the
     // keeper mounts, so a file the machine sends reaches it too.
     public string Outbox;
@@ -3472,16 +3560,10 @@ class Ssh
         if (!File.Exists(pub))
             throw new LauncherError(s.Key + " has no public half beside it. Delete it and start " +
                                     "RaiGolmi again, and a new pair is made.");
-        // The guest installs this for the desktop user at boot (host/tmpfiles/raigolmi.conf):
-        // the launcher's key, and any in authorized_keys beside the program, which is how
-        // another machine driving the VM gets in.
-        var keys = new StringBuilder(File.ReadAllText(pub).Trim() + "\n");
-        string others = Path.Combine(Application.StartupPath, "authorized_keys");
-        if (File.Exists(others))
-            foreach (string line in File.ReadAllLines(others))
-                if (line.Trim().Length > 0)
-                    keys.Append(line.Trim() + "\n");
-        File.WriteAllText(s.Credential, "io.systemd.credential:ssh.authorized_keys.agent=" + keys,
+        // The guest installs this for the desktop user at boot (host/tmpfiles/raigolmi.conf), and
+        // is handed what changes while it runs (Window.TendGuest).
+        s.Handed = s.Logins();
+        File.WriteAllText(s.Credential, "io.systemd.credential:ssh.authorized_keys.agent=" + s.Handed,
                           Encoding.ASCII);
         // Trusted on first use for one run: every disk has its own host key, and the forward
         // is on the loopback only.
@@ -3504,6 +3586,19 @@ class Ssh
             "" }), new UTF8Encoding(false));
         OwnerOnly(s.Config);
         return s;
+    }
+
+    // The launcher's key, and any in authorized_keys beside the program, which is how the keeper
+    // and another machine driving the VM get in.
+    public string Logins()
+    {
+        var keys = new StringBuilder(File.ReadAllText(Key + ".pub").Trim() + "\n");
+        string others = Path.Combine(Application.StartupPath, "authorized_keys");
+        if (File.Exists(others))
+            foreach (string line in File.ReadAllLines(others))
+                if (line.Trim().Length > 0)
+                    keys.Append(line.Trim() + "\n");
+        return keys.ToString();
     }
 
     // Windows' OpenSSH refuses a private key, and a config file, that anyone but the user,

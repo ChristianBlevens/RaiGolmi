@@ -37,6 +37,8 @@ result-*
 # setup.bat (with the partial download and the launcher waiting to replace a running one)
 /windows/RaiGolmi.exe
 /windows/RaiGolmi.exe.*
+/windows/RaiGolmi.last.exe*
+/windows/RaiGolmi.failed.exe*
 /windows/RaiGolmi.pdb
 /windows/bin/
 /windows/obj/

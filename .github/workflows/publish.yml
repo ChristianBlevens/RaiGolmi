@@ -11,10 +11,11 @@
 #   ghcr.io/<owner>/raigolmi:host-<commit>       the bootc host image; a machine already
 #                                                 installed switches to it to upgrade
 #
-# With `-f drill=true` it publishes a release that must fail, from the commit's own published
-# host image: `<commit>-drill` and `host-<commit>-drill`, whose init cannot run. No channel is
-# moved to it: only a machine whose state\channel.txt names `<commit>-drill` installs it, and it
-# has to come back from it by itself (common.ps1 Undo-Upgrade).
+# With `-f drill=image` or `-f drill=launcher` it publishes a release that must fail, from the
+# commit's own published host image: `<commit>-drill` and `host-<commit>-drill`, whose init cannot
+# run, or `<commit>-drill-launcher` and its host image, which is good, with a RaiGolmi.exe that is
+# no program. No channel is moved to it: only a machine whose state\channel.txt names it installs
+# it, and it has to come back from it by itself (common.ps1 Undo-Upgrade).
 #
 # The same build runs locally (build.bat, host/ci/build-local.sh).
 name: publish
@@ -25,12 +26,13 @@ on:
   workflow_dispatch:
     inputs:
       drill:
-        description: Publish a release that cannot start, to see a machine go back from it
-        type: boolean
-        default: false
+        description: Publish a release whose image or launcher cannot start, to see a machine go back from it
+        type: choice
+        options: [none, image, launcher]
+        default: none
 
 env:
-  RELEASE: ${{ github.sha }}${{ inputs.drill && '-drill' || '' }}
+  RELEASE: ${{ github.sha }}${{ inputs.drill == 'image' && '-drill' || inputs.drill == 'launcher' && '-drill-launcher' || '' }}
 
 jobs:
   launcher:
@@ -54,7 +56,7 @@ jobs:
           retention-days: 1
 
   publish:
-    if: ${{ !inputs.drill }}
+    if: ${{ inputs.drill == 'none' }}
     needs: launcher
     runs-on: ubuntu-24.04
     permissions:
@@ -181,21 +183,23 @@ jobs:
           oras tag "$PACKAGE:$RELEASE" "$CHANNEL"
 
   drill:
-    if: ${{ inputs.drill }}
+    if: ${{ inputs.drill != 'none' }}
     needs: launcher
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Push a host image that cannot start
+      - name: Push the drill's host image
+        env:
+          LAYER: ${{ inputs.drill == 'image' && 'echo "not a program" > /usr/lib/systemd/systemd' || 'touch /usr/share/raigolmi/drill' }}
         run: |
           package="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/raigolmi"
           echo "PACKAGE=$package" >> "$GITHUB_ENV"
           echo '${{ secrets.GITHUB_TOKEN }}' | sudo podman login ghcr.io -u '${{ github.actor }}' --password-stdin
           # One layer over the published image, so a machine on that release downloads only it.
-          printf 'FROM %s\nRUN echo "not a program" > /usr/lib/systemd/systemd\n' \
-            "$package:host-${{ github.sha }}" > "$RUNNER_TEMP/Containerfile"
+          printf 'FROM %s\nRUN %s\n' \
+            "$package:host-${{ github.sha }}" "$LAYER" > "$RUNNER_TEMP/Containerfile"
           sudo podman build -t "$package:host-$RELEASE" -f "$RUNNER_TEMP/Containerfile" "$RUNNER_TEMP"
           sudo podman push "$package:host-$RELEASE"
 
@@ -212,6 +216,10 @@ jobs:
           echo "f27adb935022d94df8dc77719c322dda592c78a0d57a6f7dcdd8d900b248c454  $RUNNER_TEMP/oras.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/oras.tgz" -C "$RUNNER_TEMP" oras
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Break the launcher
+        if: ${{ inputs.drill == 'launcher' }}
+        run: echo "not a program" > release/RaiGolmi.exe
 
       # setup.ps1 takes a release of two files. An upgrade never downloads the disk, so a
       # drill's is a line saying what it is.
