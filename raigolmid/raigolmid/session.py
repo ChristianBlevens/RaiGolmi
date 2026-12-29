@@ -46,7 +46,7 @@ from .instances import Instance, Instances, RebuildResult
 from .jobs import Jobs
 from .principles import Principles
 from .library import run_id
-from .intent import (JANITOR, Intent, InstanceIntent, IntentStore, Run, StopRecord, TabIntent,
+from .intent import (CLOSED, CUT, JANITOR, Intent, InstanceIntent, IntentStore, Run, StopRecord, TabIntent,
                      load_json)
 from .limits import plan_view
 from .localtime import clock
@@ -851,6 +851,13 @@ class Session:
             return str(self._working_copy(body) if body is not None else self.paths.work)
         instance = self.instances.get(instance_id)
         return instance.working_copy if instance is not None else None
+
+    def body_on_face(self) -> str:
+        """The project whose `/work` and `/body` the face holds now (`_face_work`), or
+        `naming.WORK` when they are the machine tab's."""
+        shown = self.face_mounts.shown
+        body = naming.split(shown)[0] if shown is not None else self.intent.selection.body
+        return body or naming.WORK
 
     def _working_copy(self, body: Body) -> Path:
         root = body.source_root
@@ -2259,6 +2266,7 @@ class Session:
             stopped = self.intent.stopped
             if stopped is not None and stopped.boot != boot.current():
                 self.events.emit("machine.restarted", cause=stopped.restart)
+            how = CUT if stopped is None else stopped.restart or CLOSED
             self.intent.stopped = None
             # The rest of the start goes on past a tab that does not come back.
             reopening = [*report.resumable_tabs, *report.crashed_tabs]
@@ -2271,7 +2279,7 @@ class Session:
             reopened = [t for t in reopening if self.intent.tabs[t].status != "crashed"]
             if reopened:
                 # What the machine tab is told, so a run goes on past the restart.
-                self.events.emit("tabs.reopened", rebooted=bool(report.resumable_tabs),
+                self.events.emit("tabs.reopened", rebooted=bool(report.resumable_tabs), how=how,
                                  tabs=reopened, mid_turn=[t for t in reopened if t in mid_turn])
             self._restore_face_desktop()
             try:

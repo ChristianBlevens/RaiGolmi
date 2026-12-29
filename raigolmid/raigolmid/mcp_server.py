@@ -330,8 +330,9 @@ def build_server(client: ApiClient):
     def disk() -> dict[str, Any]:
         return call("disk")
 
-    @tool(server, description="Your project's peak working memory and its share of the "
-                             "machine's CPU (percent) over the last minute, its memory and "
+    @tool(server, description="Your project's peak working memory, a program of its run on the "
+                             "user's face included (`on_face`), its share of the machine's "
+                             "CPU (percent) over the last minute, its memory and "
                              "cpu budgets, and the machine's total and available memory now.")
     def memory() -> dict[str, Any]:
         return call("memory")
@@ -826,7 +827,8 @@ def build_machine_server(client: ApiClient):
     def disk() -> dict[str, Any]:
         return call("disk")
 
-    @tool(server, description="Memory and CPU by project: each one's peak working memory and "
+    @tool(server, description="Memory and CPU by project: each one's peak working memory (what "
+                             "its programs on the user's face held of it is `on_face`) and "
                              "share of the machine's CPU (percent) over the last minute, the "
                              "budgets its tab set, and the machine's total and available "
                              "memory now.")

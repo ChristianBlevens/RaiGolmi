@@ -446,7 +446,7 @@ class Coordinator:
             return
         if event.type == "tabs.reopened":
             self._reopened(event.data["tabs"], event.data["mid_turn"], (
-                "The machine restarted" if event.data["rebooted"]
+                f"The machine restarted ({event.data['how']})" if event.data["rebooted"]
                 else "The daemon restarted and found agents gone"))
             return
         if (event.type == "agent.reopened" and event.data["mid_turn"]

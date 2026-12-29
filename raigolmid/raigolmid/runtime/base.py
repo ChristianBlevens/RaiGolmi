@@ -127,6 +127,18 @@ class CgroupUse:
 
 
 @dataclass(frozen=True, slots=True)
+class Program:
+    """One process of a running container, by its pid on the host and its start (clock ticks
+    since boot), which together name it for good. `exe` is its executable's path as the container
+    sees it; `working` and `cpu_usec` are its own, as `CgroupUse` counts them."""
+    pid: int
+    started: int
+    exe: str
+    working: int
+    cpu_usec: int
+
+
+@dataclass(frozen=True, slots=True)
 class ImageInfo:
     id: str
     tags: tuple[str, ...]
@@ -263,6 +275,11 @@ class ContainerRuntime(abc.ABC):
     @abc.abstractmethod
     def use(self, container_id: str) -> CgroupUse:
         """A running container's memory and CPU (`memory.py`)."""
+
+    @abc.abstractmethod
+    def programs(self, container_id: str) -> list[Program]:
+        """The processes of a running container whose executable this user may read: one that
+        holds a capability (a compositor) is not listed."""
 
     @abc.abstractmethod
     def disk_usage(self) -> DiskUsage:

@@ -64,3 +64,18 @@ def test_a_containers_working_memory_counts_what_it_has_swapped(tmp_path, monkey
     runtime = DockerRuntime(client=SimpleNamespace(info=lambda: {"CgroupDriver": "systemd"}))
     use = runtime.use("c1")
     assert (use.working, use.oom_kills, use.cpu_usec) == (11400, 1, 42)
+
+
+def test_a_containers_programs_are_read_each_with_its_own_memory(tmp_path, monkeypatch):
+    """This process stands for the container's one readable program, beside a pid that ended."""
+    import os
+
+    from raigolmid.runtime import docker_runtime
+    group = tmp_path / "system.slice/docker-c1.scope"
+    group.mkdir(parents=True)
+    (group / "cgroup.procs").write_text(f"{os.getpid()}\n{2 ** 22 + 1}\n")
+    monkeypatch.setattr(docker_runtime, "CGROUP", tmp_path)
+    runtime = DockerRuntime(client=SimpleNamespace(info=lambda: {"CgroupDriver": "systemd"}))
+    [me] = runtime.programs("c1")
+    assert (me.pid, me.exe) == (os.getpid(), os.readlink("/proc/self/exe"))
+    assert me.working > 1024 ** 2 and me.cpu_usec > 0 and me.started > 0

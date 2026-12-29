@@ -90,6 +90,11 @@ class InstanceIntent:
         return bool(self.refs)
 
 
+# How the machine went down when no restart was planned: with a stop recorded, and without one.
+CLOSED = "shut down cleanly with no restart planned: closed, or restarted by its launcher"
+CUT = "with no clean shutdown before it: it crashed, hung or lost power"
+
+
 @dataclass(slots=True)
 class StopRecord:
     """The agents running when the daemon last stopped, and the boot they ran in. One

@@ -64,6 +64,11 @@ class FaceMounts:
         self._released: str | None = None
         self._lock = threading.Lock()
 
+    @property
+    def shown(self) -> str | None:
+        """The instance the face shows, or None with nothing below it."""
+        return self._instance
+
     def show(self, instance: str | None) -> None:
         """The face shows this instance from now on, or nothing below it."""
         with self._lock:

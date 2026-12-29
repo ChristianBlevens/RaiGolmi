@@ -34,7 +34,7 @@ from typing import Callable
 
 from . import reach, settings
 from .events import Event, EventLog
-from .intent import BrokenState, load_json, save_json
+from .intent import CLOSED, BrokenState, load_json, save_json
 from .localtime import clock
 from .paths import Paths
 
@@ -208,10 +208,7 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
     "fault.accepted": lambda e: f"the machine tab accepted {e.data['id']}: {e.data['seen']}",
     "fault.sent_back": lambda e: (f"the machine tab sent {e.data['id']} back to the keeper: "
                                   f"{e.data['evidence']}"),
-    "machine.restarted": lambda e: (
-        f"the machine restarted: {e.data['cause']}" if e.data["cause"] is not None else
-        "the machine restarted, shut down cleanly with no restart planned: closed, or "
-        "restarted by its launcher"),
+    "machine.restarted": lambda e: f"the machine restarted: {e.data['cause'] or CLOSED}",
     "documents.maintenance_failed": lambda e: (f"document maintenance could not run: "
                                                f"{e.data['error']}"),
 }
