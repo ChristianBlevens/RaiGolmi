@@ -550,6 +550,40 @@ def test_the_loop_outlives_a_check_that_raises(world: World, monkeypatch) -> Non
     assert len(checks) == 3
 
 
+def test_the_loop_goes_on_as_the_keeper_py_a_release_wrote(world: World, monkeypatch) -> None:
+    """With requests waiting a session follows the last within a minute, so the loop itself takes
+    the new one up before its next check rather than wait to be restarted."""
+    did: list[str] = []
+
+    class Gone(BaseException):
+        pass
+
+    def execv(program: str, args: list[str]) -> None:
+        did.append(f"as {program}")
+        raise Gone
+
+    monkeypatch.setattr(k.Keeper, "check", lambda self: did.append("check"))
+    monkeypatch.setattr(k, "ensure_key", lambda paths: None)
+    monkeypatch.setattr(k.os, "execv", execv)
+    monkeypatch.setattr(k.time, "sleep", lambda s: monkeypatch.setattr(
+        k, "source_now", lambda: "a release's"))
+    with pytest.raises(Gone):
+        k.loop(world.paths)
+    assert did == ["check", f"as {sys.executable}"]
+
+
+def test_a_session_is_said_to_the_vm_before_it_starts(world: World) -> None:
+    """What the machine tab says to "the running session" finds it from its first moment."""
+    world.launcher("running")
+    world.vm = {**HEALTHY, "faults": [FAULT]}
+    known: list[dict] = []
+    world.keeper.runner = lambda prompt, sid, log, beat: known.append(
+        {**world.reports[-1]["session"], "ran": sid}) or {"verdict": k.FIXED, **world.outcome, "token": "t"}
+    world.check()
+    [session] = known
+    assert session["on"] == "fault-1" and session["id"] == session["ran"]
+
+
 def test_a_refused_sign_in_stops_sessions_and_says_so_plainly(world: World) -> None:
     world.outcome = {"reached": False, "signed_out": True, "unreached": None, "others": {}}
     world.launcher("gave_up")

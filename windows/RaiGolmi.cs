@@ -1731,9 +1731,12 @@ class Window : Form
         Keeper.Compose("up -d", Note);
     }
 
+    DateTime keeperRemade = DateTime.MinValue;
+
     // The keeper's files and the setup scripts from this launcher's release, written over the
-    // folder's that differ, and the container recreated once its loop is between sessions
-    // (Keeper.Deliver). A write that fails is said and tried again at the next tick.
+    // folder's that differ, and the container made again once its loop is between sessions
+    // (Keeper.Deliver, Outdated). With requests waiting that is under a minute, so nothing but a
+    // compose that runs holds it off. A write that fails is said and tried again at the next tick.
     void DeliverKeeper()
     {
         string outdated;
@@ -1750,8 +1753,9 @@ class Window : Form
             Note("keeper: its files could not be brought up to this launcher's release: " + e.Message);
             return;
         }
-        if (outdated == null || Keeper.ComposedWithin(KeeperRetry))
+        if (outdated == null || Keeper.ComposedWithin(TimeSpan.Zero) || DateTime.UtcNow - keeperRemade < KeeperRetry)
             return;
+        keeperRemade = DateTime.UtcNow;
         Note("keeper: " + outdated + ", so its container is recreated");
         Keeper.Compose("up -d --build --force-recreate", Note);
     }
@@ -2748,8 +2752,7 @@ sealed class Keeper
     // carries the keeper's files (RaiGolmi.csproj embeds them as keeper/<name>) and the setup
     // scripts the keeper's upgrade runs (project/<name>), whose pins name the QEMU this launcher
     // is built for. On a folder that is not a git checkout they are written over the folder's,
-    // and the container is recreated, between sessions, while its loop runs another keeper.py:
-    // the loop keeps the code it loaded, and `compose up -d` leaves a running container as it is.
+    // and the container is made again, between sessions, when it was made from others (Outdated).
     // A running setup has read its scripts whole, so writing them under it changes nothing it
     // does. A git checkout's files are git's: setup brings it forward to the release's commit
     // (common.ps1 Update-Checkout), and its container is recreated the same way.
@@ -2805,29 +2808,37 @@ sealed class Keeper
         return written;
     }
 
-    // Why the keeper's container is to be recreated now, or null: it is there, between sessions
-    // (a session is cut off by a recreate), and its loop runs a keeper.py other than the one this
-    // launcher carries and has written. A keeper.py from before keeper.json named its own writes
-    // no `source`.
+    static readonly string[] ContainerFiles = { "Dockerfile", "compose.yml" };
+
+    // Why the keeper's container is to be made again now, or null: it is there, between sessions
+    // (a session is cut off by it), and it was made from another Dockerfile or compose.yml than
+    // this launcher carries and has written, which `compose up -d` alone leaves as it is. The loop
+    // takes up another keeper.py itself (keeper.py `renew`); one from before that names no
+    // `container`, so it is made again too, and with it the loop.
     public static string Outdated()
     {
         if (Absence() != null)
             return null;
-        byte[] carried = Carried(CarriedPrefix + "keeper.py");
-        if (!File.ReadAllBytes(Path.Combine(Folder, "keeper.py")).AsSpan().SequenceEqual(carried))
-            return null;
-        string state, source;
+        var carried = new List<byte>();
+        foreach (string name in ContainerFiles)
+        {
+            byte[] file = Carried(CarriedPrefix + name);
+            if (!File.ReadAllBytes(Path.Combine(Folder, name)).AsSpan().SequenceEqual(file))
+                return null;
+            carried.AddRange(file);
+        }
+        string state, container;
         using (var doc = JsonDocument.Parse(File.ReadAllText(KeeperFile)))
         {
             state = doc.RootElement.GetProperty("state").GetString();
-            source = doc.RootElement.TryGetProperty("source", out JsonElement s) ? s.GetString() : null;
+            container = doc.RootElement.TryGetProperty("container", out JsonElement s) ? s.GetString() : null;
         }
         if (state == "repairing")
             return null;
-        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(carried)).ToLowerInvariant();
-        if (source == sha)
+        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(carried.ToArray())).ToLowerInvariant();
+        if (container == sha)
             return null;
-        return "its loop runs keeper.py " + (source ?? "from before keeper.json named it") +
+        return "its container was made from " + (container ?? "files from before it said which") +
                ", and this launcher carries " + sha;
     }
 

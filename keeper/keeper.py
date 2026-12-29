@@ -83,7 +83,7 @@ system prompt) with the evidence it gathered. The rules:
   machine is healthy after one. None is sent while raigolmid's line out has already told them
   a cause (`line-out.json`) during the incident: theirs is the word that stands.
 
-keeper/outbox/keeper.json is written each check: the state, the keeper.py it runs (`SOURCE`), the open incident with its sessions
+keeper/outbox/keeper.json is written each check: the state, the keeper.py it runs (`SOURCE`) and what its container was made from (`CONTAINER`), the open incident with its sessions
 (each resumable from the keeper's terminal by the `resume` command it records), and the alerts. Each session has `<when>.log`, its notes `<when>.md` and `<when>.json` in
 keeper/outbox/sessions/, the last what the VM is told of it. It is also the keeper's memory across a restart of its container.
 The loop's log goes to keeper/outbox/keeper.log as well as stderr.
@@ -218,10 +218,23 @@ VM_HOST, VM_USER = "host.docker.internal", "agent"
 MACHINE_CREDENTIAL = "${XDG_CONFIG_HOME:-$HOME/.config}/raigolmi/agent-credentials"
 CREDENTIAL_KEYS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 NTFY = "https://ntfy.sh/"
-# The sha256 of this file as the loop loaded it, written to keeper.json: the launcher carries
-# the keeper's files to a project folder that is not a git checkout and recreates the container
-# while this differs from the keeper.py it carries (RaiGolmi.cs Keeper.Deliver).
-SOURCE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def source_now() -> str:
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+# This file as the loop loaded it, written to keeper.json. A release's launcher or setup writes the
+# keeper's files under the running loop, which goes on as the new one before its next check
+# (`renew`): between two sessions, however little time is between them.
+SOURCE = source_now()
+# What the container was made from, as its image holds it (Dockerfile), also in keeper.json: only
+# making the container again brings a change to these, and the launcher does that when they differ
+# from the ones it carries (RaiGolmi.cs Keeper.Outdated). None in an image from before it held them.
+MADE_FROM = Path("/usr/share/raigolmi-keeper")
+CONTAINER = (hashlib.sha256(b"".join((MADE_FROM / name).read_bytes()
+                                     for name in ("Dockerfile", "compose.yml"))).hexdigest()
+             if MADE_FROM.exists() else None)
 
 
 @dataclass(frozen=True)
@@ -1351,6 +1364,9 @@ class Keeper:
 
         if fault is not None:
             self._read_notes(fault, beaten)     # in the prompt
+        # Before it starts, which takes as long as updating Claude Code: what the machine tab says
+        # to the running session from here on waits for it, and goes in at its first beat.
+        self._tell_state(self._said_of(record), record, [])
 
         def beat(told: bool = True) -> list[str]:
             try:
@@ -1403,6 +1419,12 @@ class Keeper:
             self._note(fault["id"], f"session {session_id} ended without finishing it; another "
                        f"takes it up at the next check. {outcome['verdict']}")
 
+    @staticmethod
+    def _said_of(record: dict[str, Any]) -> dict[str, Any]:
+        """The running session, as the report names it."""
+        return {"id": record["id"], "on": record["on"][0] if record["on"] else None,
+                "reason": record["reason"], "started": record["started"]}
+
     def _beat(self, record: dict[str, Any], path: Path, log: Log, beaten: "Beaten",
               tell: bool) -> list[str]:
         """The running session counted and reported, and, to `tell` it, what the machine tab has
@@ -1412,10 +1434,7 @@ class Keeper:
         record["time"][self._phase(log, beaten)] += round(mono - beaten.at)
         beaten.at = mono
         write_json(path, record)
-        told = self._tell_state(
-            {"id": record["id"], "on": record["on"][0] if record["on"] else None,
-             "reason": record["reason"], "started": record["started"]},
-            record, log.entries, beaten.held)
+        told = self._tell_state(self._said_of(record), record, log.entries, beaten.held)
         if told is None:
             return []
         beaten.held = told["held"]
@@ -1610,7 +1629,7 @@ class Keeper:
     def report(self, now: float) -> None:
         write_json(self.paths.keeper_json, {
             "at": iso(now), "state": self.state, "why": self.why, "source": SOURCE,
-            "incident": self.incident,
+            "container": CONTAINER, "incident": self.incident,
             "last_incident": self.last_incident, "last_alert": self.last_alert,
             "alerted": self.alerted, "owed_recovery": self.owed_recovery,
             "refused_token": self.refused_token,
@@ -1629,6 +1648,15 @@ def reaches_api() -> bool:
         conn.close()
 
 
+def renew() -> None:
+    """Go on as the keeper.py the folder holds now, when it is another than the loop runs. The same
+    process, so the container stays; keeper.json is its memory, as over a container's restart."""
+    now = source_now()
+    if now != SOURCE:
+        logger.info("keeper.py is another now (%s): going on as that one", now[:12])
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
 def loop(paths: Paths) -> int:
     """Checks every CHECK_SECONDS for as long as the container runs. A check that raises is
     logged with its traceback and the next one runs: under `restart: unless-stopped` a raise
@@ -1638,6 +1666,7 @@ def loop(paths: Paths) -> int:
     logger.info("keeping %s, every %d s", paths.work, CHECK_SECONDS)
     while True:
         try:
+            renew()
             if keeper is None:
                 ensure_key(paths)
                 paths.inbox.mkdir(parents=True, exist_ok=True)

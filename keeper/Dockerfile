@@ -1,7 +1,7 @@
 # The keeper: a Claude Code agent outside the VM that repairs a machine which cannot recover
 # itself (KEEPER.md). keeper.py runs from the mounted project, so a fix to it needs no rebuild:
-# a release's launcher writes the keeper's files there and recreates the container (RaiGolmi.cs
-# Keeper.Deliver). This image holds only the tools a repair uses.
+# a release's launcher writes the keeper's files there (RaiGolmi.cs Keeper.Deliver) and the loop
+# goes on as the new one. This image holds only the tools a repair uses.
 # The machine's own suite runs on CPython 3.14, so the keeper's targeted tests do too.
 FROM python:3.14-slim-trixie
 
@@ -44,6 +44,10 @@ RUN git config --system --add safe.directory '*' \
 # is the sandbox.
 ENV IS_SANDBOX=1
 ENV PYTHONDONTWRITEBYTECODE=1
+
+# What this container is made from, by which the launcher knows one to make again (keeper.py
+# CONTAINER).
+COPY Dockerfile compose.yml /usr/share/raigolmi-keeper/
 
 WORKDIR /work/RaiGolmi
 ENTRYPOINT ["python3", "/work/RaiGolmi/keeper/keeper.py"]
