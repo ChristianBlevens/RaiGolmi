@@ -11,6 +11,11 @@
 #   ghcr.io/<owner>/raigolmi:host-<commit>       the bootc host image; a machine already
 #                                                 installed switches to it to upgrade
 #
+# With `-f drill=true` it publishes a release that must fail, from the commit's own published
+# host image: `<commit>-drill` and `host-<commit>-drill`, whose init cannot run. No channel is
+# moved to it: only a machine whose state\channel.txt names `<commit>-drill` installs it, and it
+# has to come back from it by itself (common.ps1 Undo-Upgrade).
+#
 # The same build runs locally (build.bat, host/ci/build-local.sh).
 name: publish
 
@@ -18,6 +23,14 @@ name: publish
 # publish.yml`): a release exists because a person asked for one.
 on:
   workflow_dispatch:
+    inputs:
+      drill:
+        description: Publish a release that cannot start, to see a machine go back from it
+        type: boolean
+        default: false
+
+env:
+  RELEASE: ${{ github.sha }}${{ inputs.drill && '-drill' || '' }}
 
 jobs:
   launcher:
@@ -30,8 +43,10 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       # The csproj sets EnableWindowsTargeting, so the Windows exe builds here.
+      # The release is in its version, so a drill's launcher differs from the one it replaces and
+      # going back has one to put back.
       - name: Build RaiGolmi.exe
-        run: dotnet publish windows/RaiGolmi.csproj -c Release -nologo -o launcher
+        run: dotnet publish windows/RaiGolmi.csproj -c Release -nologo -o launcher -p:SourceRevisionId="$RELEASE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: launcher
@@ -39,6 +54,7 @@ jobs:
           retention-days: 1
 
   publish:
+    if: ${{ !inputs.drill }}
     needs: launcher
     runs-on: ubuntu-24.04
     permissions:
@@ -68,7 +84,7 @@ jobs:
       - name: Resolve the package
         run: |
           echo "PACKAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/raigolmi" >> "$GITHUB_ENV"
-          echo "HOST_TAG=host-${{ github.sha }}" >> "$GITHUB_ENV"
+          echo "HOST_TAG=host-$RELEASE" >> "$GITHUB_ENV"
           if [ "$GITHUB_REF" = refs/heads/main ]; then channel=latest
           else channel="${GITHUB_REF_NAME//\//-}"; fi
           echo "CHANNEL=$channel" >> "$GITHUB_ENV"
@@ -157,9 +173,55 @@ jobs:
         working-directory: release
         run: |
           echo '${{ secrets.GITHUB_TOKEN }}' | oras login ghcr.io -u '${{ github.actor }}' --password-stdin
-          oras push "$PACKAGE:${{ github.sha }}" \
+          oras push "$PACKAGE:$RELEASE" \
             --artifact-type application/vnd.raigolmi.release.v1 \
-            --annotation "org.opencontainers.image.revision=${{ github.sha }}" \
+            --annotation "org.opencontainers.image.revision=$RELEASE" \
             RaiGolmi.exe:application/vnd.microsoft.portable-executable \
             raigolmi.qcow2:application/vnd.raigolmi.qcow2
-          oras tag "$PACKAGE:${{ github.sha }}" "$CHANNEL"
+          oras tag "$PACKAGE:$RELEASE" "$CHANNEL"
+
+  drill:
+    if: ${{ inputs.drill }}
+    needs: launcher
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Push a host image that cannot start
+        run: |
+          package="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/raigolmi"
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+          echo '${{ secrets.GITHUB_TOKEN }}' | sudo podman login ghcr.io -u '${{ github.actor }}' --password-stdin
+          # One layer over the published image, so a machine on that release downloads only it.
+          printf 'FROM %s\nRUN echo "not a program" > /usr/lib/systemd/systemd\n' \
+            "$package:host-${{ github.sha }}" > "$RUNNER_TEMP/Containerfile"
+          sudo podman build -t "$package:host-$RELEASE" -f "$RUNNER_TEMP/Containerfile" "$RUNNER_TEMP"
+          sudo podman push "$package:host-$RELEASE"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: launcher
+          path: release
+
+      - name: Install oras
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/oras.tgz" \
+            https://github.com/oras-project/oras/releases/download/v1.3.4/oras_1.3.4_linux_amd64.tar.gz
+          # oras_1.3.4_checksums.txt's line for this file.
+          echo "f27adb935022d94df8dc77719c322dda592c78a0d57a6f7dcdd8d900b248c454  $RUNNER_TEMP/oras.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/oras.tgz" -C "$RUNNER_TEMP" oras
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # setup.ps1 takes a release of two files. An upgrade never downloads the disk, so a
+      # drill's is a line saying what it is.
+      - name: Push the release
+        working-directory: release
+        run: |
+          echo "a drill release has no disk: it is only for upgrading a machine that is there" > raigolmi.qcow2
+          echo '${{ secrets.GITHUB_TOKEN }}' | oras login ghcr.io -u '${{ github.actor }}' --password-stdin
+          oras push "$PACKAGE:$RELEASE" \
+            --artifact-type application/vnd.raigolmi.release.v1 \
+            --annotation "org.opencontainers.image.revision=$RELEASE" \
+            RaiGolmi.exe:application/vnd.microsoft.portable-executable \
+            raigolmi.qcow2:application/vnd.raigolmi.qcow2

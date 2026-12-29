@@ -85,6 +85,10 @@ the machines' branches.
   `latest`. The first time, write `/launcher/channel.txt` as `<repo owner, lowercased>/raigolmi:machine-<login>`
   so this machine's upgrades install your branch (`setup.ps1`); the owner of a fork makes its
   package public once.
+- **A drill of going back**, only when the owner asks for one: `gh workflow run publish.yml -f
+  drill=true` on a commit already published and running makes `<commit>-drill`, which cannot start.
+  Name it in `/launcher/channel.txt`, request the upgrade, and put the channel back as soon as setup
+  has started on it (`setup.log`'s "Switching the machine to").
 - **One session, one release, one upgrade.** An upgrade restarts the machine and cuts off what
   its tabs are doing, so gather a session's fixes into one, check them before it, and never
   upgrade for a change that can wait for the next. After it, see the launcher `running`, the
