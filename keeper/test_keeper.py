@@ -716,7 +716,7 @@ def test_the_keeper_reports_itself_and_its_session_to_the_vm(world: World) -> No
     assert (world.reports[-1]["state"], world.reports[-1]["release"]) == ("healthy", "94bbe95")
     world.vm = {**HEALTHY, "faults": [FAULT]}
     world.check(after=k.CHECK_SECONDS)
-    during, after = world.reports[-4], world.reports[-1]
+    during, after = world.reports[-4], world.reports[-2]
     assert during["state"] == "repairing" and during["session"]["on"] == "fault-1"
     assert after["session"] is None and after["transcript"]["session"]["ended"]
     assert world.told[-1][:2] == ["note", "fault-1"] and "another takes it up" in world.told[-1][2]
@@ -967,3 +967,40 @@ def test_a_session_cut_off_with_its_keeper_is_ended_and_sent_whole(world: World)
     count = len(world.reports)
     world.check(after=k.CHECK_SECONDS)
     assert len(world.reports) == count + 1 and "transcript" not in world.reports[-1]
+
+
+def test_a_session_is_whole_on_the_vm_before_the_next_queued_one_runs(world: World) -> None:
+    world.launcher("running")
+    world.vm = {**HEALTHY, "faults": [FAULT, {**FAULT, "id": "fault-2"}]}
+    world.verdict, world.log = k.FIXED, [said(text("its last words"))]
+    world.check()
+    first = [r["transcript"] for r in world.reports if "transcript" in r][-1]
+    assert first["session"]["verdict"] == k.FIXED and first["session"]["ended"]
+    assert [e["text"] for e in first["entries"]] == ["its last words"]
+    assert len(world.sessions) == 1
+
+
+def test_an_ended_session_still_owed_is_sent_as_the_next_one_starts(world: World) -> None:
+    """With the running one named still, so what the machine tab says to it finds it."""
+    world.launcher("running")
+    world.vm = {**HEALTHY, "faults": [FAULT]}
+    k.write_json(world.paths.sessions / "20270115T080000Z.json", {
+        "id": "s0", "on": ["fault-0"], "log": str(world.paths.sessions / "20270115T080000Z.log"),
+        "notes": "n", "reason": "r", "started": k.iso(T0), "ended": k.iso(T0), "verdict": k.FIXED,
+        "time": {}, "sent": False})
+    held: list[dict] = []
+    world.during = lambda: held.extend(r for r in world.reports
+                                       if r.get("transcript", {}).get("session", {}).get("id") == "s0")
+    world.check()
+    [owed] = held
+    assert owed["session"]["on"] == "fault-1"
+
+
+def test_a_verdict_on_a_waiting_request_counts_though_no_beat_saw_it_taken(world: World) -> None:
+    world.launcher("running")
+    world.vm = {**HEALTHY, "faults": [FAULT, {**FAULT, "id": "fault-2"}]}
+    world.verdict = k.FIXED
+    world.outcome["others"] = {"fault-2": "fixed", "fault-nobody-filed": "fixed"}
+    world.check()
+    assert ["answer", "fault-2", "fixed"] in world.told
+    assert not [t for t in world.told if "fault-nobody-filed" in t]

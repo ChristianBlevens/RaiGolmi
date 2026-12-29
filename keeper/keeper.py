@@ -1215,14 +1215,15 @@ class Keeper:
                 record["verdict"] = read_outcome(log)["verdict"]
                 write_json(path, record)
 
-    def _send_ended(self) -> None:
-        """One session that ended and is not yet whole on the VM, sent whole."""
+    def _send_ended(self, session: dict[str, Any] | None = None) -> None:
+        """Every session that ended and is not yet whole on the VM, sent whole, while `session`
+        runs. One the VM does not take ends it: the rest would wait out the same silence."""
         for path, record in self._records():
             if record["ended"] is not None and not record["sent"]:
                 log = Log(Path(record["log"]), self._secrets()).read()
-                if self._tell_state(None, record, log.entries, 0) is not None:
-                    write_json(path, {**record, "sent": True})
-                return
+                if self._tell_state(session, record, log.entries, 0) is None:
+                    return
+                write_json(path, {**record, "sent": True})
 
     def _secrets(self) -> tuple[str, ...]:
         if not self.paths.credential.exists():
@@ -1367,6 +1368,7 @@ class Keeper:
         # Before it starts, which takes as long as updating Claude Code: what the machine tab says
         # to the running session from here on waits for it, and goes in at its first beat.
         self._tell_state(self._said_of(record), record, [])
+        self._send_ended(self._said_of(record))
 
         def beat(told: bool = True) -> list[str]:
             try:
@@ -1382,8 +1384,13 @@ class Keeper:
         # Between sessions, which is when the launcher may recreate the container (`Outdated`).
         self.state = before
         ended = self.clock()
+        # A verdict on a fault that waited while it ran counts, though no beat saw it taken.
+        record["on"] += [id for id in outcome["others"]
+                         if id in beaten.taken and id not in record["on"]]
         record.update(ended=iso(ended), verdict=outcome["verdict"])
         write_json(log.with_suffix(".json"), record)
+        # Now, not at the end of a check: while requests queue, the next check is a session.
+        self._send_ended()
         counts = outcome["unreached"] is None and not outcome["signed_out"]
         incident["sessions"].append({
             "id": session_id, "started": iso(now), "ended": iso(ended), "log": str(log),
