@@ -1919,14 +1919,19 @@ class Window : Form
                 DrainForUpgrade("the keeper asked for an upgrade" +
                                 (request.Why != null ? ": " + request.Why : ""));
                 break;
-            // A drill of what Windows updating WSL does: the keeper's container and Docker's engine
-            // end, and MindKeeper is to bring them back.
+            // A drill of what Windows updating WSL can do: WSL ends, and Docker Desktop with it, and
+            // MindKeeper is to bring them back. WSL alone is no drill of that: a Docker Desktop
+            // still running starts its engine again by itself within seconds.
             case "stop-wsl":
                 Keeper.Take(request);
-                keeper.Record("stop-wsl", "WSL is shut down, and Docker and the keeper with it");
+                keeper.Record("stop-wsl", "Docker Desktop is ended and WSL shut down, and the keeper with them");
                 System.Threading.Tasks.Task.Run(() =>
                 {
-                    try { Keeper.StopWsl(Note); }
+                    try
+                    {
+                        Keeper.EndDockerDesktop(Note);
+                        Keeper.StopWsl(Note);
+                    }
                     catch (System.ComponentModel.Win32Exception e) { Note("keeper: wsl could not be run: " + e.Message); }
                 });
                 break;
@@ -3347,9 +3352,9 @@ sealed class Keeper
     // What a Docker Desktop start is given before it counts as failed.
     static readonly TimeSpan DockerStarts = TimeSpan.FromMinutes(5);
 
-    // Docker Desktop's processes that its own stop left, in this sign-in alone. Its Windows service
-    // (com.docker.service) runs outside it.
-    static void EndDockerDesktop(Action<string> note)
+    // Docker Desktop's processes, in this sign-in alone, ended: a repair's, when its own stop left
+    // some, and the drill's. Its Windows service (com.docker.service) runs outside it.
+    public static void EndDockerDesktop(Action<string> note)
     {
         int session;
         using (Process self = Process.GetCurrentProcess())
@@ -3366,7 +3371,7 @@ sealed class Keeper
                         continue;
                     p.Kill();
                     note("keeper: ended " + name + " (" + p.Id + "), " +
-                         (p.WaitForExit(10000) ? "which stop had left" : "and it is still there"));
+                         (p.WaitForExit(10000) ? "gone at " + Now() : "and it is still there"));
                 }
                 catch (InvalidOperationException)
                 {

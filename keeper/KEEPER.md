@@ -104,8 +104,8 @@ Ask the launcher, never Windows directly:
 
     python3 /work/RaiGolmi/keeper/keeper.py request start|restart|upgrade '<why>'
 
-`stop-wsl` is a drill, on the owner's word alone: it shuts WSL down, as Windows updating it does,
-which ends Docker and you with it, and the launcher is to bring both back within minutes
+`stop-wsl` is a drill, on the owner's word alone: it ends Docker Desktop and shuts WSL down, as
+Windows updating WSL can, and you with them, and the launcher is to bring both back within minutes
 (`windows/qemu.log` has the times). `upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
 (`latest`, built from main, without one), and the machine closes and reopens. Setup then waits for
 the machine to prove itself on the new image and otherwise puts the image and the launcher before
