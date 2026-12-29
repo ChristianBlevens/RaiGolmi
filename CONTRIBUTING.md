@@ -38,7 +38,7 @@ through a socket the daemon serves them.
 | `host/` | The host image (`Containerfile`), its firewall, units and CI build |
 | `faults.py` | Bugs in RaiGolmi the machine tab hands the keeper outside the VM, the keeper's answers, and the machine tab's acceptance of them |
 | `keeper_sessions.py` | The keeper's sessions as the machine tab reads them: each one's transcript, live and past |
-| `windows/` | The Windows app: a .NET 8 launcher that runs QEMU, draws its display, watches the PC's network (`Network.cs`) and goes back to the last launcher that worked (`LastGood.cs`); its per-machine state (settings, keys, `disk.txt` naming the disk it boots, `release.txt` and `channel.txt` for the release) goes in `state/`, never committed |
+| `windows/` | The Windows app: a .NET 8 launcher that runs QEMU, draws its display, watches the PC's network (`Network.cs`), says what brings it back after Windows restarts (`WindowsRestart.cs`) and goes back to the last launcher that worked (`LastGood.cs`); its per-machine state (settings, keys, `disk.txt` naming the disk it boots, `release.txt` and `channel.txt` for the release) goes in `state/`, never committed |
 | `keeper/` | The keeper: a Claude Code agent in Docker Desktop beside the VM that repairs what the machine cannot (`keeper.py` its loop, `KEEPER.md` its brief) |
 | `*.ps1`, `*.bat` | Installing (`setup`), building (`build*`) and upgrading on Windows |
 

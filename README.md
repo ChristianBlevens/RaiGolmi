@@ -478,8 +478,9 @@ Desktop installed, running, and set to *Start when you sign in*). RaiGolmi then 
 keeper: a Claude Code agent in the `raigolmi-keeper` container, outside the machine, that
 notices when the machine cannot recover itself, fixes RaiGolmi, and asks the window to start,
 restart or upgrade it. While Docker does not answer, the window restarts Docker Desktop, then WSL
-with it (`wsl --shutdown`, which stops anything else you run in WSL), and only then alerts you. A scheduled task, *RaiGolmi keeper door*, checks every
-five minutes while you are signed in and reopens RaiGolmi if it should be running and is not.
+with it (`wsl --shutdown`, which stops anything else you run in WSL), and only then alerts you. RaiGolmi is checked
+at every sign-in, and every five minutes after it by a scheduled task, *RaiGolmi keeper door*, and
+reopened if it should be running and is not (after Windows restarted, say). One you closed stays closed.
 With the keeper on, failures nobody is there to see are not shown in boxes, and the keeper, not
 the window, sends the phone alert, only when it could not fix the machine. Once, after turning
 it on, choose *Settings → Open the keeper's terminal* and run `gh auth login`; it lives on the

@@ -23,12 +23,13 @@ sealed class LastGood
     const string LastName = Name + ".last";
 
     // Starts by the door this close together mean a launcher that takes hold and then ends. The
-    // door comes every five minutes, so it is put back within twenty.
+    // door comes every five minutes, so it is put back within half an hour. Those before Windows last
+    // started are not counted: the restart ended them, not the launcher.
     const int MostStarts = 3;
     static readonly TimeSpan StartsWithin = TimeSpan.FromMinutes(30);
     // From its start until it writes launcher.json, which it does once its window shows and when it
-    // cannot start the machine.
-    public TimeSpan HoldWithin = TimeSpan.FromMinutes(2);
+    // cannot start the machine. Long, because at a sign-in everything else on the PC starts too.
+    public TimeSpan HoldWithin = TimeSpan.FromMinutes(5);
 
     public readonly string Exe, Last;
     // Why the launcher was put back, there until the machine has been told (Window.TendGuest).
@@ -95,7 +96,8 @@ sealed class LastGood
     {
         if (!File.Exists(starts))
             return Array.Empty<string>();
-        DateTime since = DateTime.UtcNow - StartsWithin;
+        DateTime now = DateTime.UtcNow, windows = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        DateTime since = now - StartsWithin > windows ? now - StartsWithin : windows;
         return File.ReadAllLines(starts).Where(line =>
             DateTime.TryParseExact(line, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind,
                                    out DateTime at) && at > since).ToArray();

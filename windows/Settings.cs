@@ -4,7 +4,9 @@
 // one is off, or the launcher's long-standing value, until it is chosen, from the window's
 // title-bar menu or by editing the file (the keeper's sessions may, keeper\KEEPER.md).
 //
-//   start-at-login = on | off     the launcher in HKCU\...\Run, so Windows starts it at sign-in
+//   start-at-login = on | off     the launcher in HKCU\...\Run, so Windows starts it at sign-in;
+//                                 with the keeper on and this off, the keeper's door is there
+//                                 instead, which opens a machine that was running
 //   keep-awake     = on | off     Windows does not sleep while the launcher runs; with the
 //                                 keeper on it never does, whatever this says
 //   memory         = 8 | 12 | 16 | 24     the machine's RAM in GB, at its next start
@@ -256,20 +258,25 @@ sealed class Settings
 
     // --- start at login ----------------------------------------------------------------
 
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "RaiGolmi";
 
     // The Run value follows the setting at every start, so it always names where this exe is
-    // now. Windows runs it with no arguments at sign-in, which is what a double-click does.
+    // now. Windows runs it with no arguments at sign-in, which is what a double-click does. With the
+    // setting off and the keeper on it is the keeper's door: a machine Windows restarted under is
+    // opened at the sign-in rather than at the door's next five minutes, and one its owner closed
+    // stays closed.
     public void ApplyStartAtLogin()
     {
-        using (RegistryKey run = Registry.CurrentUser.OpenSubKey(RunKey, true))
+        using (RegistryKey run = Registry.CurrentUser.OpenSubKey(WindowsRestart.RunKey, true))
         {
             if (run == null)
-                throw new LauncherError(@"HKEY_CURRENT_USER\" + RunKey + " does not exist, so RaiGolmi " +
+                throw new LauncherError(@"HKEY_CURRENT_USER\" + WindowsRestart.RunKey + " does not exist, so RaiGolmi " +
                                         "cannot be set to start at sign-in.");
             if (StartAtLogin)
                 run.SetValue(RunName, "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
+            else if (Keeper)
+                run.SetValue(RunName, "\"" + global::Keeper.LastGood().Last + "\" " + Launcher.DoorFlag,
+                             RegistryValueKind.String);
             else
                 run.DeleteValue(RunName, false);
         }

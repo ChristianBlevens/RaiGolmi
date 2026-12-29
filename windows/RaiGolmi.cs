@@ -91,6 +91,8 @@ static class Launcher
             try
             {
                 machine = Machine.Prepare(recoveries, byDoor || recoveries > 0);
+                if (machine != null)
+                    machine.OpenedBy = recoveries > 0 ? "by the one before it" : byDoor ? "by the door" : "directly";
             }
             catch (Exception e)
             {
@@ -333,6 +335,8 @@ class Machine
     public int MemoryMiB;
     // Why the machine has no sound card this start, or null when it has one.
     public string NoSound;
+    // What opened this launcher, for the log.
+    public string OpenedBy;
     // The keeper's side, while the keeper setting is on; null otherwise.
     public volatile Keeper Keeper;
 
@@ -671,6 +675,11 @@ class Window : Form
         // QEMU dies with this program: one outliving its window keeps the disk locked and the
         // ssh port taken, so no later launch could start, and nothing could reach it but ssh.
         job = Native.KillOnClose(qemu);
+        // Windows ends a session's programs from the highest level down, and QEMU, having no window,
+        // without asking. Above QEMU's level, this program is asked while the guest still runs.
+        if (!Native.SetProcessShutdownParameters(Native.EndedFirst, 0))
+            Note("Windows restarting may cut the guest off: SetProcessShutdownParameters: error " +
+                 Marshal.GetLastWin32Error());
         qemu.BeginErrorReadLine();
         qemu.BeginOutputReadLine();
         renderer = new Renderer(this, Note);
@@ -678,6 +687,7 @@ class Window : Form
         watcher = new System.Threading.Timer(delegate { Watch(); }, null, 5000, 10000);
         NetworkWatch.Start(Note, () => machine.Keeper != null);
         ApplySetting(machine.Settings.ApplyKeepAwake);
+        WindowsRestart.Say(machine.OpenedBy, Note);
         if (machine.Keeper != null)
         {
             ApplySetting(machine.Settings.ApplyKeeperDoor);
@@ -1037,6 +1047,7 @@ class Window : Form
             if (retired != null)
                 retired.Retire();
             ApplySetting(s.ApplyKeeperDoor);
+            ApplySetting(s.ApplyStartAtLogin);
             ApplySetting(s.ApplyKeepAwake);
             Keeper.Compose("down", Note);
             return;
@@ -1071,6 +1082,7 @@ class Window : Form
         }
         machine.Settings.Keeper = true;
         ApplySetting(machine.Settings.ApplyKeeperDoor);
+        ApplySetting(machine.Settings.ApplyStartAtLogin);
         ApplySetting(machine.Settings.ApplyKeepAwake);
         TellKeeper();
         Keeper.Compose("up -d --build", Note);
@@ -1083,7 +1095,8 @@ class Window : Form
     // let it end and do the work in WM_ENDSESSION, with a reason registered for the screen it
     // shows while a program is still working (learn.microsoft.com, Shutdown Changes for
     // Windows Vista). The session ends once that message returns, and this process with it,
-    // taking QEMU (Native.KillOnClose), so it returns only when QEMU has exited. A forced end
+    // taking QEMU (Native.KillOnClose), so it returns only when QEMU has exited, or after
+    // SetupShutdown: a guest that hangs must not hold up a restart nobody is there for. A forced end
     // that does not wait (an update's restart can be one) cuts the guest off as a power loss
     // would; nothing a program does prevents that.
 
@@ -1117,8 +1130,10 @@ class Window : Form
         // Windows delivers by the hook's timeout.
         keyboard.Dispose();
         Note("waiting for the guest to shut down before Windows ends the session");
-        qemu.WaitForExit();
-        Note("QEMU exited with code " + qemu.ExitCode + " before Windows ended the session");
+        if (qemu.WaitForExit((int)SetupShutdown.TotalMilliseconds))
+            Note("QEMU exited with code " + qemu.ExitCode + " before Windows ended the session");
+        else
+            Note("the guest did not shut down within " + SetupShutdown.TotalMinutes + " minutes, so it ends with Windows");
     }
 
     // The end was cancelled after the guest was asked to shut down; it goes on shutting down
@@ -2028,7 +2043,8 @@ class Window : Form
         TellKeeper();
     }
 
-    // A guest setup closed is powered off when it does not shut down, whether or not setup still
+    // What a guest is given to shut down when nobody may be there to decide.
+    // One setup closed is powered off when it does not, whether or not setup still
     // runs: a new image that hangs is one setup closes to go back from (common.ps1 Undo-Upgrade),
     // and it waits a little longer than this.
     static readonly TimeSpan SetupShutdown = TimeSpan.FromMinutes(5);
@@ -4422,6 +4438,11 @@ static class Native
     static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint size);
 
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    // The application range is 0x100 to 0x3FF and a process starts at 0x280 (learn.microsoft.com,
+    // SetProcessShutdownParameters).
+    public const uint EndedFirst = 0x300;
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetProcessShutdownParameters(uint level, uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", SetLastError = true)]
