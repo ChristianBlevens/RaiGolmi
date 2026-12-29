@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 from .credproxy import INTERCEPTED, UPSTREAM
 from .events import Event, EventLog
 from .intent import load_json, save_json
+from .localtime import clock
 
 if TYPE_CHECKING:
     from .paths import Paths
@@ -193,10 +194,10 @@ def repair(cause: str) -> str:
 
 def outage(data: dict[str, Any]) -> str:
     """An `api.reached` in words, for whoever it cut off."""
-    clock = lambda t: time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(t))  # noqa: E731
+    since, until = (clock(data[end], "%Y-%m-%d %H:%M") for end in ("since", "until"))
     minutes = round((data["until"] - data["since"]) / 60)
-    return (f"the API could not be reached from {clock(data['since'])} to "
-            f"{clock(data['until'])} ({minutes} minute{'' if minutes == 1 else 's'}): "
+    return (f"the API could not be reached from {since} to "
+            f"{until} ({minutes} minute{'' if minutes == 1 else 's'}): "
             f"{CAUSES[data['cause']]}"
             + (f". The daemon ran {'; '.join(data['repairs'])}" if data["repairs"] else ""))
 

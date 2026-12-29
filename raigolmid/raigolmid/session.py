@@ -49,6 +49,7 @@ from .library import run_id
 from .intent import (JANITOR, Intent, InstanceIntent, IntentStore, Run, StopRecord, TabIntent,
                      load_json)
 from .limits import plan_view
+from .localtime import clock
 from .launcher import LauncherError, LauncherOutputHeld, LauncherUnreachable
 from .paths import Paths
 from .presence import Presence, PresenceError
@@ -72,7 +73,7 @@ def _run_name(run: Run) -> str:
 
 
 def _span(start: float, end: float) -> str:
-    return " to ".join(time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(t))
+    return " to ".join(clock(t, "%Y-%m-%d %H:%M")
                        for t in (start, end))
 
 

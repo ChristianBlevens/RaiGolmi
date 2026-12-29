@@ -82,6 +82,7 @@ from .faults import (KEEPER, MACHINE, NOTES_SHOWN, SESSION_TURNS, Faults, answer
                      note_message, stranded_message, taken_message, undone_message)
 from .intent import Run, TabIntent
 from .library import Library, run_id, save_from_tab
+from .localtime import clock
 from .questions import PERMISSIONS_ABSENT, Questions, parse_permissions
 from .session import SessionError
 from .transcript import context_tokens, latest_transcript, main_rows
@@ -156,11 +157,6 @@ def _context_line(tokens: int | None, budget: int) -> str:
         said += (" It is at the budget: `restart_fresh` it, which first has it make its "
                  "documents ready for its next conversation.")
     return said
-
-
-def clock(t: float) -> str:
-    """The user's time, zone named: the agents read it beside their own clocks and logs."""
-    return time.strftime("%H:%M %Z", time.localtime(t))
 
 
 def restart_waits_message(data: dict[str, Any]) -> str:

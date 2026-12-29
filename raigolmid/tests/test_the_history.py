@@ -4,13 +4,15 @@ the visible result of the user's own action.
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from raigolmid.api import with_items
 from raigolmid import settings
 from raigolmid.paths import Paths
-from raigolmid.events import EventLog
-from raigolmid.history import History, HistoryError
+from raigolmid.events import Event, EventLog
+from raigolmid.history import SAYS, History, HistoryError
 
 from tests.harness import Harness, judge_says, settle_judging, standalone
 
@@ -200,3 +202,12 @@ def test_every_event_it_records_is_one_the_daemon_emits():
              | {"question.asked", "question.referred", "terminal.viewing"})
     assert named - emitted == set()
     assert history_module.SETTLES == set(SETTLED_AS), "settled through `Questions._settle`"
+
+
+def test_the_times_it_says_name_their_zone():
+    at = 1798515589.0
+    for type, data in (("account.limited", {"hold_until": at}),
+                       ("disk.grown", {"used": 5e9, "since": at}),
+                       ("run.ended", {"started": at})):
+        said = SAYS[type](Event(ts=at, type=type, epoch=1, data=data))
+        assert time.strftime("%H:%M %Z", time.localtime(at)) in said

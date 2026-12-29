@@ -63,6 +63,7 @@ from .events import EventLog
 from .intent import load_json, save_json
 from .keeper_sessions import KeeperSessions
 from .limits import plan_view
+from .localtime import clock
 from .paths import Paths
 from .session import SessionError
 
@@ -564,7 +565,7 @@ def note_message(fault: dict[str, Any], note: dict[str, Any]) -> str:
 
 
 def undone_message(undone: dict[str, Any]) -> str:
-    at = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(undone["at"]))
+    at = clock(undone["at"], "%Y-%m-%d %H:%M")
     return (f"From the daemon: an upgrade was undone at {at}. Release {undone['release']} was "
             f"tried and given up: {undone['why']}. This machine is back on release "
             f"{undone['back_on']}, without what the other brought.")
