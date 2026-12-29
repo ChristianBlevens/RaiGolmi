@@ -87,7 +87,8 @@ def daemon(tmp_path, monkeypatch):
     stub = SimpleNamespace(
         paths=paths, events=EventLog(paths.events), host_keys=Keys(), _threads=[],
         session=SimpleNamespace(runtime=FakeRuntime(), faces=Screen(),
-                                catalogue=SimpleNamespace(faces={}), tabs_ensured=[]))
+                                catalogue=SimpleNamespace(faces={}), tabs_ensured=[],
+                                agents=SimpleNamespace(image=lambda: None)))
     stub.session.ensure_tabs = lambda: stub.session.tabs_ensured.append(True)
     # The real methods, on a stub that carries only what they touch — a `Daemon` would take
     # the single-instance lock and open a socket.
