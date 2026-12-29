@@ -1,0 +1,57 @@
+# The launcher on a real Windows, as far as one without QEMU goes: what brings the machine back after
+# Windows restarts. The runner cannot be restarted, so the state a restart leaves is written, and the
+# command the launcher put in the Run key is run as Windows runs it at a sign-in. With no QEMU here the
+# launcher it opens says so in launcher.json, which is how it is seen to have been opened.
+name: launcher
+
+on:
+  push:
+    paths: ['windows/**', '.github/workflows/launcher.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  sign-in:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet publish windows/RaiGolmi.csproj -c Release -nologo -o out
+      - name: Open at the sign-in what was running, and leave what was closed
+        shell: pwsh
+        env:
+          RAIGOLMI_MSYS2: C:\no-qemu-here
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Join-Path $env:RUNNER_TEMP 'a folder'
+          $json = "$p\keeper\outbox\launcher.json"; $log = "$p\windows\qemu.log"
+          foreach ($d in 'windows', 'state', 'keeper\outbox') { New-Item -ItemType Directory "$p\$d" | Out-Null }
+          Copy-Item out\RaiGolmi.exe "$p\windows\RaiGolmi.exe"
+          Copy-Item out\RaiGolmi.exe "$p\windows\RaiGolmi.last.exe"
+          Set-Content "$p\state\settings.ini" "keeper=on"
+          function Left($state) {
+              Set-Content $json ('{"state":"' + $state + '","pid":999999,"at":"2026-01-01T00:00:00Z","why":null,"recoveries":0,"last_request":null}')
+              Remove-Item $log -ErrorAction SilentlyContinue
+          }
+          function Said { if (Test-Path $log) { Get-Content $log -Raw } else { '' } }
+
+          # Any start writes the Run value; this one is the door's own launch of the launcher.
+          Left 'running'
+          Start-Process "$p\windows\RaiGolmi.exe" '--by-door' -Wait
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').RaiGolmi
+          "Run: $run"
+          if ($run -ne "`"$p\windows\RaiGolmi.last.exe`" --keeper-door") { throw 'the Run value is not the door' }
+
+          foreach ($case in @{ state = 'running'; opens = $true }, @{ state = 'closed'; opens = $false }) {
+              Left $case.state
+              $exe, $arguments = [regex]::Match($run, '^"([^"]+)" (.*)$').Groups[1, 2].Value
+              Start-Process $exe $arguments -Wait
+              $after = Get-Content $json -Raw | ConvertFrom-Json
+              "left $($case.state): now $($after.state), pid $($after.pid)"; Said
+              if (($after.pid -ne 999999) -ne $case.opens) { throw "left $($case.state): opened is not $($case.opens)" }
+              if ($case.opens -and (Said) -notmatch 'door: starting the machine: launcher.json says running') { throw 'the door did not say why' }
+          }
