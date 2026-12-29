@@ -693,7 +693,9 @@ class Window : Form
             ApplySetting(machine.Settings.ApplyKeeperDoor);
             Note("keeper: the launcher before this one left " + (machine.Keeper.Left ?? "no launcher.json"));
             TellKeeper();
-            Keeper.Compose("up -d", Note, true);
+            // A container from another compose.yml is kept, as a session may be in it: DeliverKeeper
+            // makes it again between sessions.
+            Keeper.Compose("up -d --no-recreate", Note, true);
         }
         if (machine.NoSound != null)
             Warn(machine.NoSound);
@@ -2853,7 +2855,7 @@ sealed class Keeper
 
     // Why the keeper's container is to be made again now, or null: it is there, between sessions
     // (a session is cut off by it), and it was made from another Dockerfile or compose.yml than
-    // this launcher carries and has written, which `compose up -d` alone leaves as it is. The loop
+    // this launcher carries and has written, which the launcher's opening leaves as it is. The loop
     // takes up another keeper.py itself (keeper.py `renew`); one from before that names no
     // `container`, so it is made again too, and with it the loop.
     public static string Outdated()
