@@ -4,9 +4,10 @@
 // Every Every the API is asked for its front page, which any answer but a 5xx shows to be
 // reached. Out twice in a row, the log says so with what still answers (Checks) and each adapter
 // as Windows has it (Adapters); an adapter that changes is logged as it does. While it lasts,
-// what a user without administrator rights can run is run: Wi-Fi that is disconnected is asked to
-// connect again every ReconnectEvery, as Windows does not always once an adapter's driver dropped
-// it, and then Remedies. Restarting an adapter needs those rights, which this program does not
+// what a user without administrator rights can run is run: each Wi-Fi adapter that is disconnected
+// is asked to connect again every ReconnectEvery, as Windows does not always once an adapter's
+// driver dropped it, and then Remedies. A second adapter is asked while the first still says it is
+// up, since a dead one can. Restarting an adapter needs those rights, which this program does not
 // have. When it is over the log says how long it was, and what Windows logged of it is kept for
 // the keeper (KeepEvents).
 using System;
@@ -18,6 +19,7 @@ using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
 
 static class NetworkWatch
 {
@@ -89,11 +91,14 @@ static class NetworkWatch
                              "; adapters: " + Adapters());
                     said = true;
                     wifiRead = false;
-                    if (wifi != null && !WifiUp() && now - reconnected >= ReconnectEvery)
+                    string[] down = wifi == null ? new string[0] : WifiDown();
+                    if (down.Length > 0 && now - reconnected >= ReconnectEvery)
                     {
                         reconnected = now;
-                        note("network: Wi-Fi is disconnected; " +
-                             Remedy("netsh", "wlan connect name=\"" + wifi + "\""));
+                        // At once: one whose driver is stuck holds netsh until it is ended.
+                        Task.WaitAll(down.Select(adapter => Task.Run(() =>
+                            note("network: " + adapter + " is disconnected; " +
+                                 Remedy("netsh", "wlan connect name=\"" + wifi + "\" interface=\"" + adapter + "\"")))).ToArray());
                     }
                     bool due = remedy < Remedies.Length ? now - since >= TimeSpan.FromMinutes(Remedies[remedy].Minutes)
                                                         : now - remedied >= RemedyAgain;
@@ -213,10 +218,14 @@ static class NetworkWatch
         }
     }
 
-    static bool WifiUp()
+    // The Wi-Fi adapters that are not connected, by name. Windows' own virtual ones, for Wi-Fi Direct,
+    // have a `*` in theirs, which no adapter can be given.
+    static string[] WifiDown()
     {
-        return NetworkInterface.GetAllNetworkInterfaces().Any(n =>
-            n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 && n.OperationalStatus == OperationalStatus.Up);
+        return NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 && !n.Name.Contains('*') &&
+                        n.OperationalStatus != OperationalStatus.Up)
+            .Select(n => n.Name).ToArray();
     }
 
     // The Wi-Fi network this PC is on, or null. netsh words its lines in Windows' language, all but
