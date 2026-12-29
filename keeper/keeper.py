@@ -1195,7 +1195,7 @@ class Keeper:
         else:
             self.state = "building" if seen.kind == "building" else "failing"
             self._fail(seen, now)
-        self.report(now)
+        self.report()
         if self.vm_answers:
             self._tell_state()
             self._send_ended()
@@ -1352,7 +1352,7 @@ class Keeper:
             # As it stands now, a second session's too; an older raigolmid keeps no notes.
             fault = incident["fault"] = {**fault, "notes": told["result"].get("notes", [])}
         before, self.state = self.state, "repairing"
-        self.report(now)
+        self.report()
         logger.info("session %s on: %s (log %s)", session_id, incident["reason"], log)
 
         record = {"id": session_id, "on": [fault["id"]] if fault else [], "log": str(log),
@@ -1626,9 +1626,11 @@ class Keeper:
         self.alerted[title] = now
         self.owed_recovery = not recovery
 
-    def report(self, now: float) -> None:
+    def report(self) -> None:
+        """Stamped as it is written, not as its check began: a check holds a whole session, and the
+        launcher takes a keeper.json minutes old for a keeper that is gone (`Keeper.Absence`)."""
         write_json(self.paths.keeper_json, {
-            "at": iso(now), "state": self.state, "why": self.why, "source": SOURCE,
+            "at": iso(self.clock()), "state": self.state, "why": self.why, "source": SOURCE,
             "container": CONTAINER, "incident": self.incident,
             "last_incident": self.last_incident, "last_alert": self.last_alert,
             "alerted": self.alerted, "owed_recovery": self.owed_recovery,

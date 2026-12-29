@@ -584,6 +584,20 @@ def test_a_session_is_said_to_the_vm_before_it_starts(world: World) -> None:
     assert session["on"] == "fault-1" and session["id"] == session["ran"]
 
 
+def test_a_session_that_ended_leaves_a_keeper_that_is_there(world: World) -> None:
+    """The launcher makes the container again between sessions, for a keeper it finds there."""
+    world.launcher("running")
+    world.vm = {**HEALTHY, "faults": [FAULT]}
+
+    def runner(prompt: str, sid: str, log: k.Log, beat) -> dict:
+        world.now += 5400
+        return {"verdict": k.FIXED, **world.outcome, "token": "t"}
+
+    world.keeper.runner = runner
+    report = world.check()
+    assert report["state"] != "repairing" and report["at"] == k.iso(world.now)
+
+
 def test_a_refused_sign_in_stops_sessions_and_says_so_plainly(world: World) -> None:
     world.outcome = {"reached": False, "signed_out": True, "unreached": None, "others": {}}
     world.launcher("gave_up")
