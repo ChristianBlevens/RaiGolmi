@@ -40,6 +40,8 @@ jobs:
           function Said { if (Test-Path $log) { Get-Content $log -Raw } else { '' } }
 
           # Any start writes the Run value; this one is the door's own launch of the launcher.
+          # A new account has no Run key, and some runners' have one.
+          Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Recurse -ErrorAction SilentlyContinue
           Left 'running'
           Start-Process "$p\windows\RaiGolmi.exe" '--by-door' -Wait
           $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').RaiGolmi

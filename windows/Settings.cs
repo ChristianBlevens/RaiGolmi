@@ -267,11 +267,9 @@ sealed class Settings
     // stays closed.
     public void ApplyStartAtLogin()
     {
-        using (RegistryKey run = Registry.CurrentUser.OpenSubKey(WindowsRestart.RunKey, true))
+        // Made when it is not there: a new Windows account has none until something starts at its sign-in.
+        using (RegistryKey run = Registry.CurrentUser.CreateSubKey(WindowsRestart.RunKey))
         {
-            if (run == null)
-                throw new LauncherError(@"HKEY_CURRENT_USER\" + WindowsRestart.RunKey + " does not exist, so RaiGolmi " +
-                                        "cannot be set to start at sign-in.");
             if (StartAtLogin)
                 run.SetValue(RunName, "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
             else if (Keeper)
