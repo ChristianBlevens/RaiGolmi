@@ -40,7 +40,8 @@ listening for the hook that says so, and the agent is the one that can tell a re
 **What is on its way to a tab handed on goes to the tab that takes its work over**
 (`tab.closed` with `continued_by`, `Session.succeed_tab`): its queue and its push not heard,
 in order, marked `carried_from`, behind only the successor's opening message (`OPENING`);
-not what spoke of the closed tab's own turn or jobs, which ended with it (`OWN_TURN`). The
+not what spoke of the closed tab's own conversation or jobs, which ended with it
+(`OWN_CONVERSATION`). The
 directions a tab took in its current turn are kept (`Tab.this_turn`), since a turn that ends in
 a handover may not have acted on them; `handed_on` gives both to the coordinator, which tells
 the machine tab.
@@ -92,16 +93,20 @@ MIDTURN = frozenset({DIRECTED, "janitor.told", "message.sent", "message.answered
 # from `SESSION-START.md`, so it goes ahead of what was carried over from the closed tab.
 OPENING = frozenset({"coordinator.continued", "coordinator.restarted",
                      "coordinator.machine_restarted"})
-# What speaks of the closed tab's own conversation or sandbox, both ended by its handover: its
-# jobs, which end with it (`Jobs.close`, which tells the successor), and a nudge to continue a
-# turn of its own. Never carried to its successor, which starts fresh on a sandbox of its own.
 # The meta key marking the usage-limit probe's continue (`limits.py`), pushed through the hold.
 PROBE = "probe"
-OWN_TURN = frozenset({"limits.continued", "remote_control.continued", "tab.unstuck"})
+# What speaks of the closed tab's own conversation or sandbox, both ended by its handover: its
+# jobs, which end with it (`Jobs.close`, which tells the successor), a nudge to continue a turn
+# of its own, and an ask to make its documents ready and end (its budget, its wrap-up, its
+# time, which the coordinator asks of the successor afresh where it holds of it too). Never
+# carried to its successor, which starts fresh on a sandbox of its own and would end at once.
+OWN_CONVERSATION = frozenset({"limits.continued", "remote_control.continued", "tab.unstuck",
+                              "coordinator.restart_asked", "coordinator.wrap_up",
+                              "coordinator.time_up"})
 
 
 def _died_with(message: "Message") -> bool:
-    return message.cause in OWN_TURN or message.cause.startswith("job.")
+    return message.cause in OWN_CONVERSATION or message.cause.startswith("job.")
 
 
 # Claude Code's limit on what a hook adds to the conversation.
@@ -230,11 +235,13 @@ class Channels:
         self._unreachable = False
         # Each handover's record until the coordinator asks for it, by the successor's id.
         self._handed_on: dict[str, HandedOn] = {}
-        self._restaters: dict[str, Callable[[Message], str | None]] = {}
+        self._restaters: dict[str, Callable[[str, Message], str | None]] = {}
 
-    def restate_at_push(self, cause: str, restate: Callable[[Message], str | None]) -> None:
-        """A message of `cause` said as it stands when it is pushed: `restate` gives its content
-        then, or None when it no longer holds, and it is withdrawn instead."""
+    def restate_at_push(self, cause: str,
+                        restate: Callable[[str, Message], str | None]) -> None:
+        """A message of `cause` said as it stands when it is pushed: `restate`, given the tab it
+        is pushed into, gives its content then, or None when it no longer holds, and it is
+        withdrawn instead."""
         self._restaters[cause] = restate
 
     # --- routing ----------------------------------------------------------------------
@@ -358,7 +365,7 @@ class Channels:
     def _carry(self, closed_id: str, closed: Tab, successor: str) -> None:
         """Under `_lock`: what was on its way to the closed tab, its push not heard first, goes
         to the front of its successor's queue — each `standing` only its newest, nothing of the
-        closed tab's own (`OWN_TURN`, jobs) — and the handover is kept for `handed_on`."""
+        closed tab's own (`OWN_CONVERSATION`, jobs) — and the handover is kept for `handed_on`."""
         waiting = list(closed.queue)
         if closed.pushed is not None and not closed.pushed.heard:
             waiting.insert(0, closed.pushed.message)
@@ -502,7 +509,7 @@ class Channels:
                 restate = self._restaters.get(head.cause)
             if restate is None:
                 return
-            content = restate(head)
+            content = restate(tab_id, head)
             with self._lock:
                 if self._tabs.get(tab_id) is not tab or not tab.queue or tab.queue[0] is not head:
                     continue        # taken or replaced meanwhile

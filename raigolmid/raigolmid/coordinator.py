@@ -7,6 +7,7 @@ carries `deliver`, which its channel holds until its turn ends (`channel.py`):
 - a managed tab's turn ending, with its context use against the budget, said as it stands when
   it is pushed (`Channels.restate_at_push`): withdrawn once the tab has closed, started another
   turn or been given back;
+- the machine tab's own budget passed, said the same way: as its conversation stands then;
 - a question the judge referred from a managed tab (`question.referred`), which the machine
   tab answers with `answer_question`; the same for a tab handed over while asking, and, when a
   machine tab opens, everything it has not heard because it was not there to hear it;
@@ -288,10 +289,10 @@ def time_up_message(until: float) -> str:
         + "Then end your turn saying where the work stands.")
 
 
-def restart_asked_message(tokens: int, budget: int) -> str:
+def restart_asked_message(tab_id: str, tokens: int, budget: int) -> str:
     return (
-        f"From the daemon: your context is at {tokens // 1000}k of the {budget // 1000}k "
-        "budget, and the user is away, so a new machine tab takes over in a fresh "
+        f"From the daemon: your context, tab {tab_id}'s conversation, is at {tokens // 1000}k of "
+        f"the {budget // 1000}k budget, and the user is away, so a new machine tab takes over in a fresh "
         f"conversation that starts from /work/{documents.SESSION_START}. Make it that "
         "conversation's whole start now: every tab you manage, what each is working toward, "
         "the last direction you gave each and what is on its way to or from it, whose "
@@ -426,6 +427,7 @@ class Coordinator:
         # A keeper is given its time to look from here (`Faults.gone`).
         self._started = time.time()
         channels.restate_at_push(TURN_ENDED, self._restated)
+        channels.restate_at_push(RESTART_ASKED, self._restart_restated)
 
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set():
@@ -802,14 +804,28 @@ class Coordinator:
                 "`end_conversation`. Its last words: "
                 + (reply[0]["said"] if reply else "(none)")))
             return
-        tokens = context_tokens(self.session.agents.home(tab_id))
-        budget = self.session.context_budget(tab_id)
-        if tokens is None or tokens < budget:
+        content = self._restart_due(tab_id)
+        if content is None:
             return
         self.session.hand_over(tab_id, "asked")
         self.events.emit(RESTART_ASKED, tab=tab_id, deliver={
-            "content": restart_asked_message(tokens or budget, budget),
-            "meta": {"from": "daemon"}})
+            "content": content, "meta": {"from": "daemon"}})
+
+    def _restart_due(self, tab_id: str) -> str | None:
+        """The ask to hand on, for a machine tab whose own conversation is at its budget now."""
+        tokens = context_tokens(self.session.agents.home(tab_id))
+        budget = self.session.context_budget(tab_id)
+        if tokens is None or tokens < budget:
+            return None
+        return restart_asked_message(tab_id, tokens, budget)
+
+    def _restart_restated(self, tab_id: str, message: Message) -> str | None:
+        """The ask as it stands when pushed. None once the user is back or the conversation is
+        under its budget again; it is then asked afresh at the next turn end that is past it."""
+        content = self._restart_due(tab_id) if self.session.intent.hands_off(tab_id) else None
+        if content is None and self.session.intent.tabs[tab_id].handover == "asked":
+            self.session.hand_over(tab_id, None)
+        return content
 
     def _last_report(self) -> str | None:
         """The catalog id of the run's latest progress report, if it has one."""
@@ -866,7 +882,7 @@ class Coordinator:
                 "`managed_tab` shows its thought doc and latest turns."
                 f"{stop_line(self.session.intent.tabs[tab_id])}")
 
-    def _restated(self, message: Message) -> str | None:
+    def _restated(self, tab_id: str, message: Message) -> str | None:
         """A turn end as it stands when pushed. None once the tab has closed, started another
         turn, been given back or had a turn cut that the daemon resumes: whatever it said then
         no longer holds, and a newer turn end follows where one is due."""
