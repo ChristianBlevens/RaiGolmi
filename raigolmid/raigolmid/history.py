@@ -32,9 +32,10 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Callable
 
-from . import settings
+from . import reach, settings
 from .events import Event, EventLog
-from .intent import BrokenState, load_json, save_json
+from .intent import CLOSED, BrokenState, load_json, save_json
+from .localtime import clock
 from .paths import Paths
 
 
@@ -73,10 +74,6 @@ def _build_failed(e: Event) -> str:
 
 
 
-def _clock(t: float) -> str:
-    return time.strftime("%H:%M", time.localtime(t))
-
-
 # "daemon" is the machine tab's budget handover as event logs already on machines record it.
 _BY = {"machine": "machine tab", "self": "tab itself", "daemon": "daemon"}
 
@@ -94,7 +91,7 @@ def _handed(e: Event) -> str:
     if e.data.get("stop_when"):
         said += f", stopping for you at {e.data['stop_when']!r}"
     if e.data.get("until"):
-        said += f", until {_clock(e.data['until'])}"
+        said += f", until {clock(e.data['until'])}"
     return said
 
 
@@ -122,6 +119,8 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
                               f"({e.data['seconds']} s against {e.data['predicted']} s) and is "
                               + ("ended: wrong three times, it is not the task it was taken "
                                  "for" if e.data["struck"] else "paused until it says why")),
+    "job.gone": lambda e: (f"its job {e.data['name']} is gone after {e.data['seconds']} s of a "
+                           f"predicted {e.data['expect']} s: {e.data['why']}"),
     "job.undefended": lambda e: (f"ended its turn with its job {e.data['name']} paused past its "
                                  "prediction and undefended"),
     "job.stopped": lambda e: f"stopped its job {e.data['name']}: {e.data['reason']}",
@@ -132,13 +131,13 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
     "tab.resumed": lambda e: (f"resumed by the machine tab after {e.data['paused_for'] // 60} "
                               "min" + ("" if e.data["how"] == "thawed"
                                        else ", on its conversation: the machine restarted")),
-    "run.ended": lambda e: (f"the machine tab's run from {_clock(e.data['started'])} ended: "
+    "run.ended": lambda e: (f"the machine tab's run from {clock(e.data['started'])} ended: "
                             "every tab is given back, and it is asked for its report"),
     "run.checkpoint": lambda e: (f"its progress report on the run from "
-                                 f"{_clock(e.data['started'])}, stretch {e.data['stretch']}, "
+                                 f"{clock(e.data['started'])}, stretch {e.data['stretch']}, "
                                  "is in the catalog, under Documents, Runs"),
-    "run.reported": lambda e: (f"its report on the run from {_clock(e.data['started'])} to "
-                               f"{_clock(e.data['ended'])} is in the catalog, under Documents, "
+    "run.reported": lambda e: (f"its report on the run from {clock(e.data['started'])} to "
+                               f"{clock(e.data['ended'])} is in the catalog, under Documents, "
                                "Runs"),
     "agent.restarted": lambda e: ("restarted, resuming its conversation" if e.data["resumed"]
                                   else "restarted"),
@@ -169,7 +168,7 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
                                         f"{e.data['reason']}"),
     "documents.maintenance": lambda e: e.data["message"],
     "disk.grown": lambda e: (f"the disk holds {_gb(e.data['used'])} GB, grown since "
-                             f"{time.strftime('%a %H:%M', time.localtime(e.data['since']))}; "
+                             f"{clock(e.data['since'], '%a %H:%M')}; "
                              "the janitor is looking at what grew"),
     "disk.short": lambda e: (f"the disk has {_gb(e.data['free'])} GB of "
                              f"{_gb(e.data['size'])} GB free; the janitor is looking"),
@@ -193,16 +192,23 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
         "the account's usage limit was reached; "
         + ("its reset was not said, so a tab is tried again every few minutes"
            if e.data["hold_until"] is None else "the tabs it cut off continue at "
-           + time.strftime("%H:%M", time.localtime(e.data["hold_until"])))),
+           + clock(e.data["hold_until"]))),
     "account.resumed": lambda e: "the account's usage limit is over",
+    "api.unreachable": lambda e: (f"the API cannot be reached: {reach.CAUSES[e.data['cause']]}; "
+                                  "the tabs it cut off continue once it answers"),
+    "api.repaired": lambda e: f"to reach the API again the daemon ran {e.data['did']}",
+    "api.reached": lambda e: f"{reach.outage(e.data)}; it answers again",
     "machine.restarting": lambda e: (
         f"the machine is to restart: {e.data['cause']}; new jobs wait until it is back"
         + (f", and the restart waits for {', '.join(e.data['running'])} to end"
            if e.data["running"] else "")),
-    "machine.restarted": lambda e: (
-        f"the machine restarted: {e.data['cause']}" if e.data["cause"] is not None else
-        "the machine restarted, shut down cleanly with no restart planned: closed, or "
-        "restarted by its launcher"),
+    "machine.upgrade_undone": lambda e: (
+        f"the upgrade to release {e.data['release']} was undone: {e.data['why']}; the machine is "
+        f"back on release {e.data['back_on']}"),
+    "fault.accepted": lambda e: f"the machine tab accepted {e.data['id']}: {e.data['seen']}",
+    "fault.sent_back": lambda e: (f"the machine tab sent {e.data['id']} back to the keeper: "
+                                  f"{e.data['evidence']}"),
+    "machine.restarted": lambda e: f"the machine restarted: {e.data['cause'] or CLOSED}",
     "documents.maintenance_failed": lambda e: (f"document maintenance could not run: "
                                                f"{e.data['error']}"),
 }

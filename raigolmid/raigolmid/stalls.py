@@ -15,8 +15,8 @@ named as waited on (`agent_stop.py`), and the processes in its agent's container
 tab's sandbox toolbelt — read from the host, since the janitor has no shell in a sandbox. A wait that is real — a long test the tab is rightly
 waiting on — is said too, and the janitor's look leaves it alone: one look is the price of
 never missing a hang. A job of the tab's paused past its prediction (`job.overrun`) ends what
-that look judged, so it starts a new episode: the message saying so waits for the turn to end,
-and a turn waiting on the paused job never ends by itself. The janitor's own stall has nobody to take it, so it is unstuck here.
+that look judged, so it starts a new episode: the message saying so waits for the tab's next
+tool call or its turn's end, and a turn waiting on the paused job reaches neither by itself. The janitor's own stall has nobody to take it, so it is unstuck here.
 
 `unstick` is the janitor's repair: the tab restarted on its conversation, which ends its turn
 and every background task in its container, and a note queued on its channel (`channel.py`),
@@ -134,7 +134,7 @@ def unstuck_message(note: str) -> str:
 
 
 class Stalls:
-    """Subscribed at construction, for the account's limit."""
+    """Subscribed at construction, for what stops every tab."""
 
     def __init__(self, session: "Session", events: EventLog) -> None:
         self.session = session
@@ -142,7 +142,8 @@ class Stalls:
         self._sub = events.subscribe()
         self._watches: dict[str, Watch] = {}
         self._unread: dict[str, str] = {}      # tab -> why its working copy was last unreadable
-        self._limited = False
+        # As `Coordinator._stopped`.
+        self._stopped: set[str] = set()
         self._next_tick = 0.0
 
     def run(self, stop: threading.Event) -> None:
@@ -155,11 +156,11 @@ class Stalls:
                 self.tick(now)
 
     def on_event(self, event: Event) -> None:
-        if event.type == "account.limited":
-            self._limited = True
-        elif event.type == "account.resumed":
-            # Every clock stood still with the account: they start again from now.
-            self._limited = False
+        if event.type in ("account.limited", "api.unreachable"):
+            self._stopped.add(event.type.partition(".")[0])
+        elif event.type in ("account.resumed", "api.reached"):
+            # Every clock stood still meanwhile: they start again from now.
+            self._stopped.discard(event.type.partition(".")[0])
             self._watches.clear()
         elif event.type == "agent.restarted" and event.tab is not None:
             self._watches.pop(event.tab, None)
@@ -174,7 +175,7 @@ class Stalls:
             watch.moved_at, watch.stalled = event.ts, False
 
     def tick(self, now: float) -> None:
-        if self._limited:
+        if self._stopped:
             return
         tabs = dict(self.session.intent.tabs)
         for tab_id in list(self._watches):

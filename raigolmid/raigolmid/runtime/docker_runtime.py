@@ -30,6 +30,7 @@ from .base import (
     ExecResult,
     ImageInfo,
     ImageInUse,
+    Program,
     RemoveBusy,
     RuntimeError_,
     require_bind_sources,
@@ -37,6 +38,7 @@ from .base import (
 
 # Where cgroup v2 is mounted; each container's group is under it by Docker's cgroup driver.
 CGROUP = Path("/sys/fs/cgroup")
+PROC = Path("/proc")
 
 
 def _info(c: Container) -> ContainerInfo:
@@ -286,7 +288,8 @@ class DockerRuntime(ContainerRuntime):
 
     def processes(self, name_or_id: str) -> str:
         try:
-            top = self._client.containers.get(name_or_id).top(ps_args="-eo pid,ppid,etime,args")
+            top = self._client.containers.get(name_or_id).top(
+                ps_args="-eo pid,ppid,stat,wchan:24,etime,time,rss,args")
         except (NotFound, APIError) as exc:
             raise RuntimeError_(f"could not list the processes of '{name_or_id}': {exc}") from exc
         return "\n".join("\t".join(row) for row in [top["Titles"], *(top["Processes"] or [])])
@@ -424,6 +427,34 @@ class DockerRuntime(ContainerRuntime):
             raise RuntimeError_(f"could not read {group}'s memory and CPU: {exc}") from exc
         return CgroupUse(working=int(stat["anon"]) + swapped, oom_kills=int(events["oom_kill"]),
                          cpu_usec=int(cpu["usage_usec"]))
+
+    def programs(self, container_id: str) -> list[Program]:
+        """Read from /proc, for the pids its cgroup (v2) names."""
+        procs = self._cgroup(container_id) / "cgroup.procs"
+        try:
+            pids = [int(pid) for pid in procs.read_text().split()]
+        except OSError as exc:
+            raise RuntimeError_(f"could not read {procs}: {exc}") from exc
+        found = []
+        for pid in pids:
+            proc = PROC / str(pid)
+            try:
+                exe = os.readlink(proc / "exe")
+                stat = (proc / "stat").read_text()
+                status = dict(line.split(":", 1) for line in
+                              (proc / "status").read_text().splitlines())
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue            # it ended meanwhile, or holds a capability
+            if "RssAnon" not in status:
+                continue            # it has ended and is not reaped: it holds no memory
+            # After the command, which may itself hold ')', from the 3rd field on (proc(5)):
+            # utime and stime are the 14th and 15th, starttime the 22nd.
+            fields = stat[stat.rfind(")") + 2:].split()
+            held = sum(int(status[k].split()[0]) * 1024 for k in ("RssAnon", "VmSwap"))
+            ticks = int(fields[11]) + int(fields[12])
+            found.append(Program(pid=pid, started=int(fields[19]), exe=exe, working=held,
+                                 cpu_usec=ticks * 1_000_000 // os.sysconf("SC_CLK_TCK")))
+        return found
 
     def disk_usage(self) -> DiskUsage:
         """`docker system df`'s own reckoning: an image no container uses is unused for the

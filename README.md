@@ -72,8 +72,11 @@ start) with *Send a test alert* beside it, *Heartbeat*, a box for a healthchecks
 To update, get the newest scripts first (`git pull` in the folder, or download the ZIP
 again), then run `setup.bat`. It downloads the new app, and your machine downloads its
 new system and **upgrades in place**: your files, layers and the agents' work all stay. It
-closes and reopens the app to start on the new system. The old one stays in the boot menu
-until the new one has started properly, then it's removed to save space.
+closes and reopens the app to start on the new system, and waits until it has started properly.
+If it doesn't, setup puts the old app and the old system back by itself and says so; once it has,
+the old ones are removed to save space. You can close the window at any point of an update: it
+stays closed. With the keeper on, the update carries on the next time you open RaiGolmi; without
+it, run `setup.bat` again.
 
 ### The first start
 
@@ -474,8 +477,10 @@ row, each within half an hour of the last, it stops, says why, and only then sen
 Desktop installed, running, and set to *Start when you sign in*). RaiGolmi then starts the
 keeper: a Claude Code agent in the `raigolmi-keeper` container, outside the machine, that
 notices when the machine cannot recover itself, fixes RaiGolmi, and asks the window to start,
-restart or upgrade it. A scheduled task, *RaiGolmi keeper door*, checks every
-five minutes while you are signed in and reopens RaiGolmi if it should be running and is not.
+restart or upgrade it. RaiGolmi starts Docker Desktop when it opens and finds it not running. While Docker does not answer, the window restarts Docker Desktop, then WSL
+with it (`wsl --shutdown`, which stops anything else you run in WSL), and only then alerts you. RaiGolmi is checked
+at every sign-in, and every five minutes after it by a scheduled task, *RaiGolmi keeper door*, and
+reopened if it should be running and is not (after Windows restarted, say). One you closed stays closed.
 With the keeper on, failures nobody is there to see are not shown in boxes, and the keeper, not
 the window, sends the phone alert, only when it could not fix the machine. Once, after turning
 it on, choose *Settings → Open the keeper's terminal* and run `gh auth login`; it lives on the
@@ -489,7 +494,11 @@ copies the machine's own agent credential each time it looks, and keeps the last
 the machine does not answer. The keeper's key is let into the machine from its next start. What it did is in `keeper\outbox\` (`keeper.json`, its log `keeper.log`, and
 each repair's log and notes in `sessions\`); it can change a setting in `state\settings.ini` and
 restart the window to apply it. A repair is reopened in its terminal with the `resume` command
-`keeper.json` records for it.
+`keeper.json` records for it. Inside the machine, `rai keeper status` says when the keeper last
+looked, what it is doing and everything filed for it; the machine tab reads the same, is told when
+no keeper is reachable, and manages it as it does a tab: it reads each session's transcript,
+steers the one running, and accepts a fix once it has seen it hold on this machine, or sends it
+back.
 
 ### Files and clipboard on Windows
 

@@ -19,6 +19,9 @@ The causes, each where the daemon already knows it:
   without one, for `REFUSED_FOR` of time this daemon saw while the account was not held at its
   usage limit (`account.limited` to `account.resumed`): a held account is waiting, not refused,
   and time the daemon was down, or the VM suspended, is time nothing was tried;
+- **the API cannot be reached** for `UNREACHABLE_FOR` (`reach.py`): sent only where the fault is
+  the API's or its name's alone, since a PC with no network has none for the push either, which
+  only the launcher's heartbeat going silent tells (`windows/RaiGolmi.cs`);
 - **the claude.ai sign-in is ending**: its refresh token does not slide with renewals, so it
   ends on the date it was issued with (`refreshTokenExpiresAt`), and only the owner signing in
   again on the machine brings a new one (`claude_login.py`). Within `LOGIN_LEAD` of that end it
@@ -58,6 +61,8 @@ TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
 DAY = 24 * 3600.0
 # How long every turn has been refused before it is the line out's; a day, the owner's word.
 REFUSED_FOR = DAY
+# Drops of minutes are common and end by themselves; past this a run is losing its day.
+UNREACHABLE_FOR = 2 * 3600.0
 # A refusal older than this is not the API refusing now: a stalled run's machine tab is woken at
 # least every four hours (`coordinator.IDLE_CEILING_SECONDS`), so a refusing API is met more
 # often than this while anything is being tried.
@@ -90,6 +95,10 @@ MESSAGES = {
         "RaiGolmi has stopped: Claude refuses it",
         "Claude's service has refused the home computer's AI for a whole day, so no work is "
         "getting done. " + NOTHING_TO_DO),
+    "api_unreachable": (
+        "RaiGolmi has stopped: it cannot reach Claude",
+        "The home computer's AI has not been able to reach Claude's service for two hours, so no "
+        "work is getting done. It goes on by itself once it can. " + NOTHING_TO_DO),
     "login_ending": (
         "RaiGolmi needs the owner to sign in to Claude again",
         "The home computer's AI will lose its sign-in to Claude on {ends}. Before then the owner "
@@ -182,7 +191,7 @@ class LineOut:
             self._refused_for += seen
             if self._refused_for >= self._saved_for + SAVE_SECONDS:
                 self._save()
-        for cause in ("api_refused", "login_ending"):
+        for cause in ("api_refused", "api_unreachable", "login_ending"):
             if cause not in self._pending and self._holds(cause, now):
                 self.raise_cause(cause, now)
         for cause, at in list(self._pending.items()):
@@ -197,6 +206,9 @@ class LineOut:
         if cause == "disk_full":
             fs = os.statvfs(self.paths.data)
             return fs.f_bavail < SHORT_FRACTION * fs.f_blocks
+        if cause == "api_unreachable":
+            out = load_json(self.paths.unreachable, "the API's outage")
+            return out is not None and now - out["since"] >= UNREACHABLE_FOR
         if cause == "login_ending":
             ends = self._login_ends()
             return (ends is not None and ends != self._login_said

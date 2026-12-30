@@ -20,6 +20,11 @@ was written, so a token the API refuses early, or a renewal that fails and is re
 hours in hand. A tab refused on it (`claude_login.refused`, `remotecontrol.py`) is evidence it is
 spent whatever its expiry says, and it is renewed at once.
 
+A renewal that failed while the API was out is tried again the moment it answers (`api.reached`),
+not at its next retry: the tabs the outage cut are continued on that same event (`limits.py`),
+and on a sign-in that ran out meanwhile each would be refused. The proxy holds what they send
+until the renewal ends (`Renewal`).
+
 It is asked again only when it has ended: its refresh token refused by the OAuth server
 itself (400 or 401, which a retry is refused again) or past `refreshTokenExpiresAt`. The file is then
 removed, so every place that asks whether it is set asks for it again (`claude_login.lost`,
@@ -221,6 +226,8 @@ class Refresher:
         # renewal answers every refusal made before it.
         self._refused_at = 0.0
         self._renewing_since = 0.0
+        # The API answers again, and whether a renewal is due has not been looked at since.
+        self._reached = False
 
     def run(self, stop: threading.Event) -> None:
         ticked = 0.0
@@ -228,13 +235,17 @@ class Refresher:
             for event in self._sub.drain(timeout=TICK_SECONDS):
                 self.on_event(event)
             now = time.time()
-            if self._refused() or now >= ticked + TICK_SECONDS:
+            if self._reached or self._refused() or now >= ticked + TICK_SECONDS:
+                self._reached = False
                 ticked = now
                 self.tick(now)
 
     def on_event(self, event: Event) -> None:
         if event.type == "claude_login.refused":
             self._refused_at = max(self._refused_at, event.ts)
+        elif event.type == "api.reached":
+            self._retry_at = 0.0
+            self._reached = True
 
     def _refused(self) -> bool:
         return self._refused_at > self._renewing_since

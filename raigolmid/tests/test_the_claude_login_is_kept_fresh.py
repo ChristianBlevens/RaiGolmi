@@ -7,6 +7,8 @@ import dataclasses
 import json
 import os
 import stat
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -129,6 +131,38 @@ def test_a_renewal_that_fails_is_said_and_tried_again_later(tmp_path, auth_login
     assert claude_login.read(path)["claudeAiOauth"]["accessToken"] == "old-access"
     refresher.tick(NOW + claude_login.RETRY_SECONDS)
     assert len(runs) == 2, "tried again"
+
+
+def test_a_renewal_that_failed_in_an_outage_runs_the_moment_the_api_answers(
+        tmp_path, auth_login, monkeypatch):
+    """The tabs the outage cut are continued on `api.reached` too; on the old token each would be
+    refused, so the renewal does not wait for its retry."""
+    runtime, runs = auth_login
+    path, events = tmp_path / "claude-login.json", EventLog(tmp_path / "events.jsonl")
+    _written(path, _login(expires_in=60), at=NOW - 28740)
+    runs.refuse = 503
+    monkeypatch.setattr(claude_login, "TICK_SECONDS", 0.05)
+    refresher = claude_login.Refresher(path, events, runtime, epoch=1, agent_image=_image(runtime))
+
+    def until(count: int) -> None:
+        ends = time.monotonic() + 5
+        while len(runs) < count and time.monotonic() < ends:
+            time.sleep(0.01)
+        assert len(runs) == count
+
+    stop = threading.Event()
+    running = threading.Thread(target=refresher.run, args=(stop,))
+    running.start()
+    try:
+        until(1)
+        runs.refuse = None
+        events.emit("api.reached")
+        until(2)
+    finally:
+        stop.set()
+        events.emit("test.over")
+        running.join(timeout=10)
+    assert claude_login.read(path)["claudeAiOauth"]["accessToken"] == "new-access"
 
 
 def test_a_sign_in_that_has_ended_is_removed_so_it_is_asked_again(tmp_path, auth_login):

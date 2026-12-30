@@ -1,4 +1,6 @@
-"""The host's timezone in the containers the user reads a clock in: the face, the host's surfaces, the agents and the session views.
+"""The host's timezone: said beside each time the daemon writes in words (`clock`), and given to
+the containers the user reads a clock in: the face, the host's surfaces, the agents and the
+session views.
 
 The Windows launcher hands the zone in at boot and the host's `/etc/localtime` points at it
 (`host/systemd/set-timezone`). A container keeps its image's zone unless told, so each is
@@ -9,12 +11,18 @@ the host does.
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from .runtime.base import Mount
 
 LOCALTIME = Path("/etc/localtime")
 ZONEINFO = Path("/usr/share/zoneinfo")
+
+
+def clock(t: float, form: str = "%H:%M") -> str:
+    """The user's time, zone named: the agents read it beside their own clocks and logs, in UTC."""
+    return time.strftime(f"{form} %Z", time.localtime(t))
 
 
 def zone(localtime: Path = LOCALTIME) -> str | None:

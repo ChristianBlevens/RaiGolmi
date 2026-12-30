@@ -764,17 +764,20 @@ SCREEN_ESCAPE = re.compile(r"\x1b\[([0-?]*)[ -/]*([@-~])|\x1b\][^\x07\x1b]*(?:\x
 
 
 def _drawn(stream: str, columns: int, lines: int) -> str:
-    """The screen a stream leaves on a terminal `columns` by `lines`, as its rows of text.
+    """What a stream leaves on a terminal `columns` by `lines`, as its rows of text: those that
+    scrolled off its top, then the screen. A pane a few rows high has scrolled the token away
+    by the time Claude Code ends, under the lines it writes after it.
 
     Claude Code draws by moving the cursor: over a space it already drew, down to a line it
     keeps, back up to redraw a frame. Read as plain text that run glues one line onto the
     next, so it is played onto a grid, as the terminal does, and the grid is what was shown.
     Only what moves the cursor or writes a cell is followed; colours and links are skipped."""
     grid = [[" "] * columns for _ in range(lines)]
+    above: list[list[str]] = []
     row = col = 0
 
     def scroll() -> None:
-        grid.pop(0)
+        above.append(grid.pop(0))
         grid.append([" "] * columns)
 
     at = 0
@@ -828,7 +831,7 @@ def _drawn(stream: str, columns: int, lines: int) -> str:
                 grid[row][col:] = [" "] * (columns - col)
                 for below in range(row + 1, lines):
                     grid[below] = [" "] * columns
-    return "\n".join("".join(cells).rstrip() for cells in grid)
+    return "\n".join("".join(cells).rstrip() for cells in above + grid)
 
 
 class _Masked:
@@ -1463,12 +1466,30 @@ def cmd_diagnose(args) -> int:
 
 def cmd_keeper(args) -> int:
     """The keeper's verbs, run by it over ssh from outside the VM (`raigolmid/faults.py`):
-    its JSON answer on stdout."""
+    its JSON answer on stdout. `status` is for anybody; `restarting` is the launcher's and
+    `undone` is setup's."""
     client = _client()
     if args.verb == "seen":
         result = client.call("keeper_seen", busy_seconds=args.busy)
+    elif args.verb == "away":
+        result = client.call("keeper_away", seconds=args.seconds, why=args.why)
     elif args.verb == "take":
         result = client.call("keeper_take", id=args.id, busy_seconds=args.busy)
+    elif args.verb == "status":
+        _print(client.call("keeper_status", id=args.id, notes=args.notes,
+                           session_id=args.session, turns=args.turns, before=args.before))
+        return 0
+    elif args.verb == "report":
+        result = client.call("keeper_report", report=args.report or sys.stdin.read())
+    elif args.verb == "waiting":
+        result = client.call("keeper_waiting")
+    elif args.verb == "undone":
+        result = client.call("keeper_undone", release=args.release, back_on=args.back_on,
+                             why=args.why)
+    elif args.verb == "note":
+        result = client.call("keeper_note", id=args.id, text=args.text)
+    elif args.verb == "notes":
+        result = client.call("keeper_notes", id=args.id, read=args.read)
     elif args.verb == "restarting":
         result = client.call("keeper_restarting", cause=args.cause)
     else:
@@ -1624,9 +1645,25 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("keeper", help="the keeper outside the VM: it looked, takes a fault, "
                        "answers one")
     verbs = p.add_subparsers(dest="verb", required=True)
-    v = verbs.add_parser("seen", help="the faults waiting, and the plan")
+    v = verbs.add_parser("status", help="read-only: when the keeper last looked, what it says of "
+                         "itself, and everything filed for it")
+    v.add_argument("id", nargs="?", help="one fault or feature, with its notes")
+    v.add_argument("--notes", type=int, default=20, help="how many of its latest notes")
+    v.add_argument("--session", help="that session's transcript instead: its id, or latest")
+    v.add_argument("--turns", type=int, default=20, help="how many of its entries")
+    v.add_argument("--before", type=int, help="the entries before this one, not the last")
+    verbs.add_parser("waiting", help="the keeper's: the faults waiting, with the machine tab's "
+                     "notes it has not read")
+    v = verbs.add_parser("undone", help="setup's: an upgrade it went back from")
+    v.add_argument("release")
+    v.add_argument("back_on")
+    v.add_argument("why")
+    v = verbs.add_parser("seen", help="the keeper's: it looked; the faults waiting, and the plan")
     v.add_argument("--busy", type=float, default=0,
                    help="seconds it may not look again for: a session")
+    v = verbs.add_parser("away", help="the keeper's: it is about to be gone, as it means to be")
+    v.add_argument("seconds", type=float, help="how long at most")
+    v.add_argument("why")
     v = verbs.add_parser("take")
     v.add_argument("id")
     v.add_argument("--busy", type=float, default=0)
@@ -1634,6 +1671,16 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("id")
     v.add_argument("verdict", choices=["fixed", "not_fixed", "deferred"])
     v.add_argument("words", nargs="?", default="")
+    v = verbs.add_parser("report", help="the keeper's: its state, release and session, as JSON, "
+                         "on stdin when not given")
+    v.add_argument("report", nargs="?")
+    v = verbs.add_parser("note", help="the keeper's: a note on a fault, to the machine tab")
+    v.add_argument("id")
+    v.add_argument("text")
+    v = verbs.add_parser("notes", help="the keeper's: a fault with every note on it")
+    v.add_argument("id")
+    v.add_argument("--read", type=int, default=0,
+                   help="the machine tab's notes up to this number have been read")
     v = verbs.add_parser("restarting", help="the launcher's, before an upgrade restarts the "
                          "machine: holds new jobs, and says which still run")
     v.add_argument("cause")

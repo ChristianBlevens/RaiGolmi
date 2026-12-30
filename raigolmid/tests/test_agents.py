@@ -11,10 +11,11 @@ import pytest
 
 from raigolmid.channel import Channels
 from raigolmid.questions import Questions
-from raigolmid import api, credproxy, naming
+from raigolmid import api, credproxy, jobs, naming
 from raigolmid.agents import AgentError, AgentSpec
 from raigolmid.intent import TabIntent
 from raigolmid.session import SessionError
+from raigolmid.stalls import STALL_SECONDS
 
 from tests.harness import Harness, converse
 
@@ -384,6 +385,15 @@ def test_a_tab_cannot_send_its_session_to_the_background(h):
     spec = h.runtime._containers[naming.agent(SPARE)]["spec"]
     assert spec.environment["CLAUDE_CODE_DISABLE_AGENT_VIEW"] == "1"
     assert "no-new-privileges:true" in spec.security_opt
+
+
+def test_a_tabs_longest_job_wait_is_not_moved_to_the_background(h):
+    """Claude Code backgrounds an MCP call after 120 s unless told, and the tab then waits on
+    the same job again beside it."""
+    h.session.agents.start(_spec(h), fresh_home=True)
+    spec = h.runtime._containers[naming.agent(SPARE)]["spec"]
+    held = int(spec.environment["CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"]) / 1000
+    assert jobs.WAIT_MOST < held < STALL_SECONDS
 
 
 def test_a_tab_whose_agent_cannot_start_is_not_left_behind(h):

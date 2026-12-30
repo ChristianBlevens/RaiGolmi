@@ -197,7 +197,8 @@ def test_a_reboot_tells_the_machine_tab_and_continues_the_managed_tab_cut_mid_tu
     m.pump()
     assert "your session ended under it" in m.contents(BODY)[-1]
     [told] = m.contents(MACHINE)
-    assert told.startswith("From the daemon: The machine restarted")
+    assert told.startswith(
+        "From the daemon: The machine restarted (shut down cleanly with no restart planned")
     assert f"Tab {BODY} (myapi) was mid-turn" in told and "Your own turn" in told
     assert [e.tab for e in h.events_of("limits.continued")] == [BODY], \
         "the machine tab's own continuing is in what it is told"

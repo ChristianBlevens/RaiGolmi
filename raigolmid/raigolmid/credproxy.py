@@ -435,7 +435,7 @@ class _Handler(BaseHTTPRequestHandler):
                     conn.request(self.command, self.path, body=body, headers=outgoing)
                     answer = conn.getresponse()
             except OSError as exc:
-                proxy.events.emit("credproxy.upstream_failed", owner=owner, path=self.path,
+                proxy.events.emit("credproxy.upstream_failed", owner=owner, host=host, path=self.path,
                                   error=str(exc))
                 self._refuse(502, f"{host} could not be reached: {exc}", "api_error")
                 return

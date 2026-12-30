@@ -23,12 +23,12 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from typing import TYPE_CHECKING
 
 from . import credential, documents
 from .events import Event, EventLog
 from .intent import JANITOR
+from .localtime import clock
 
 if TYPE_CHECKING:
     from .session import Session
@@ -77,7 +77,7 @@ def message(event: Event, incident: str) -> str:
     """What the janitor reads: the failure as the event log has it, and where its incident
     is written. Its job is its template's (`agents.JANITOR_TEMPLATE`), said once there."""
     return (f"RaiGolmi failure `{event.type}` at "
-            f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(event.ts))}:\n"
+            f"{clock(event.ts, '%Y-%m-%d %H:%M:%S')}:\n"
             f"{event.to_json()}\n\n{incident}")
 
 

@@ -53,7 +53,7 @@ Then select the body: its tab opens on the project and takes the work from there
 `[budget]` is the range a regular run of the project stays within with nothing duplicated or
 stale, each a size like `"2G"`: `caches` (its build tools' caches — every directory holding
 `CACHEDIR.TAG`, as cargo's `target/` does), `output` (the rest of what its git ignores), and
-`memory` (the peak working memory of its sandbox); and `cpu`, its share of the machine's CPU
+`memory` (the peak working memory of its sandbox, and of its programs run on the user's face); and `cpu`, its share of the machine's CPU
 over a minute, like `"50%"`, which is the whole machine unless set lower for projects run side
 by side. Nothing limits a sandbox: it is a tripwire that keeps the tab on top of
 what accumulates, not a ceiling: set it close to what a regular run keeps, after clearing what
@@ -127,7 +127,8 @@ PipeWire finds no server; point it at ALSA (SDL: `SDL_AUDIODRIVER=alsa`).
 The working copy is a git repository: tabs commit there as themselves
 (`Claude (<tab>) <agent@raigolmi.local>`), and the user reads and merges their work with git.
 Make a new body's working copy a repository (`git init`, a first commit) when you create it. Its
-`.git/hooks` and `.git/config` are read-only in the toolbelt, the face and every tab.
+`.git/hooks` and `.git/config` are read-only in the toolbelt, the face and every tab, so a branch
+has no upstream there: push and pull by name (`git push origin <branch>`, without `-u`).
 
 ## Running it
 

@@ -4,13 +4,14 @@ is said once, never stopped (`contextwatch.py`). All are the janitor's."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from raigolmid import labels, memory
 from raigolmid.contextwatch import ContextWatch
 from raigolmid.janitor import TAKEN
-from raigolmid.runtime.base import CgroupUse
+from raigolmid.runtime.base import CgroupUse, ContainerSpec, Program
 
 from tests.harness import Harness, converse
 
@@ -72,6 +73,46 @@ def test_a_kill_for_want_of_memory_and_a_short_machine_are_said(h, monkeypatch):
     watch.sample()
     watch.sample()
     assert len(h.events_of("memory.short")) == 1
+
+
+def _face(h) -> str:
+    """A running face with no display of its own, which reading what it holds does not need."""
+    del h.runtime.backing[str(labels.Role.FACE)]
+    h.runtime.add_image("a-face")
+    return h.runtime.run(ContainerSpec(name="a-face", image="a-face", labels={
+        labels.MANAGED: "true", labels.ROLE: str(labels.Role.FACE)})).name
+
+
+def test_a_projects_program_on_the_face_is_counted_to_the_project(h):
+    """A game run on the face held 3.4 GB in the face's container, and its project, read at
+    12 MB, never passed its budget while the machine ran out."""
+    toml = h.session.catalogue.bodies["myapi"].directory / "body.toml"
+    toml.write_text(toml.read_text() + '\n[budget]\nmemory = "2G"\n')
+    h.session.rediscover()
+    face = _face(h)
+    h.runtime.cgroup_use[_view(h)] = CgroupUse(working=GB, oom_kills=0, cpu_usec=0)
+    h.runtime.container_programs[face] = [
+        Program(pid=7, started=1, exe="/usr/bin/foot", working=5 * GB, cpu_usec=0),
+        Program(pid=8, started=1, exe="/body/lib/ld-linux.so.2", working=2 * GB, cpu_usec=0)]
+    watch = memory.Memory(h.session, h.events)
+    _window(watch)
+    [over] = h.events_of("budget.exceeded")
+    assert (over.data["body"], over.data["held"]) == ("myapi", 3 * GB), "the terminal is the face's"
+    assert "2.0 GB of it was held by the project's own program run on the user's face" in (
+        over.data["deliver"]["content"])
+    assert watch.of_body("myapi")["on_face"] == 2 * GB
+    # The face shows another project: the program that runs on stays its own project's.
+    h.session.face_mounts._instance = None
+    h.session.intent.selection = replace(h.session.intent.selection, body=None)
+    h.runtime.container_programs[face] = [
+        Program(pid=8, started=1, exe="/lib/ld-linux.so.2", working=2 * GB, cpu_usec=0)]
+    _window(watch)
+    assert watch.of_body("myapi")["on_face"] == 2 * GB
+    h.runtime.container_programs[face] = []
+    h.runtime.cgroup_use[face] = CgroupUse(working=0, oom_kills=1, cpu_usec=0)
+    watch.sample()
+    [killed] = h.events_of("memory.oom_killed")
+    assert (killed.data["body"], killed.data["container"]) == ("myapi", face)
 
 
 def _past_budget(h, tab: str) -> None:

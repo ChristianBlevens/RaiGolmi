@@ -72,8 +72,9 @@ class Machine:
 
 
 def _usage(home, tokens: int) -> None:
-    converse(home)
     transcript = home / ".claude" / "projects" / "-work" / "s1.jsonl"
+    if not transcript.exists():
+        converse(home)
     with transcript.open("a") as rows:
         rows.write(json.dumps({"type": "assistant", "sessionId": "s1", "message": {
             "role": "assistant", "content": [{"type": "text", "text": "halfway"}],
@@ -777,6 +778,57 @@ def test_a_tabs_own_jobs_and_cut_turn_are_not_carried_to_its_successor(h):
         "coordinator.continued", "coordinator.directed"], "its sandbox and turn ended with it"
     [dropped] = h.events_of("channel.not_carried")
     assert dropped.data["causes"] == ["job.overrun", "limits.continued"]
+
+
+def _asked_at_its_budget(h) -> Machine:
+    """The machine tab managing, its ask to hand on queued and not pushed."""
+    m = Machine(h)
+    settingsdoc.write(h.session.paths.settings, agents={"context_budget_tokens": 200000,
+                                                        "machine_budget_tokens": 100000})
+    _usage(h.session.agents.home(MACHINE), 105_000)
+    m.tab(MACHINE)["manage"](tab=BODY)
+    m.tab(MACHINE)["agent_activity"](busy=True)
+    m.tab(MACHINE)["agent_activity"](busy=False)
+    m.pump()
+    [asked] = m.queued(MACHINE)
+    assert f"tab {MACHINE}'s conversation, is at 105k of the 100k budget" in asked["content"]
+    return m
+
+
+def test_an_ask_to_end_a_conversation_is_not_carried_to_the_one_that_replaced_it(h):
+    m = _asked_at_its_budget(h)
+    m.tab(MACHINE)["agent_activity"](busy=True)
+    for cause in ("coordinator.wrap_up", "coordinator.time_up"):
+        h.events.emit(cause, tab=MACHINE, deliver={"content": cause, "meta": {"from": "daemon"}})
+    m.tab(MACHINE)["end_conversation"](report="tab-2 ported the lexer")
+    m.tab(MACHINE)["agent_activity"](busy=False)
+    m.pump()
+
+    [successor] = [t for t in h.session.intent.tabs.values() if t.continues == MACHINE]
+    [opening] = m.queued(successor.tab_id)
+    assert "taking over from" in opening["content"]
+    [dropped] = h.events_of("channel.not_carried")
+    assert dropped.data["causes"] == ["coordinator.restart_asked", "coordinator.wrap_up",
+                                      "coordinator.time_up"]
+    assert successor.handover is None, "asked at its own budget, when it reaches it"
+
+
+def test_an_ask_to_hand_on_is_withdrawn_when_the_conversation_is_under_its_budget_at_the_push(h):
+    m = _asked_at_its_budget(h)
+    h.events.emit("agent.session_started", tab=MACHINE)
+    _usage(h.session.agents.home(MACHINE), 53_000)
+    assert m.channels.take(MACHINE) is None
+    [stale] = h.events_of("channel.withdrawn")
+    assert (stale.tab, stale.data["cause"]) == (MACHINE, "coordinator.restart_asked")
+    assert h.session.intent.tabs[MACHINE].handover is None
+
+    # Past it again, it is asked again, with what it stands at when it is pushed.
+    _usage(h.session.agents.home(MACHINE), 105_000)
+    m.tab(MACHINE)["agent_activity"](busy=True)
+    m.tab(MACHINE)["agent_activity"](busy=False)
+    m.pump()
+    _usage(h.session.agents.home(MACHINE), 110_000)
+    assert "is at 110k of the 100k budget" in m.channels.take(MACHINE)["content"]
 
 
 def _wakes(m) -> list[str]:

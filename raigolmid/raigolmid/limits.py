@@ -16,12 +16,15 @@ told to continue once what cut them off is over:
 
 **The plan's usage** is every API answer's (`credproxy.plan`): kept in `Paths.plan` and read by
 `status` through `plan_view`, which is how a tab paces its work to what the plan has left.
-- **a transient failure** (`TRANSIENT`) is the tab's own, resumed after `RETRY_SECONDS`, and
-  each that follows it with no clean turn between after twice as long, up to `RETRY_CAP_SECONDS`.
-  Claude Code 2.1.295 reports a connection that fails, times out, is refused or reset, a host
-  name that does not resolve, a 5xx, repeated 529s and the proxy's 502 for an upstream it cannot
-  reach as `server_error`, and an HTTP status or error it does not classify as `unknown`: the
-  network going down is one of these, and a run outlives it.
+- **an API that cannot be reached** (`api.unreachable`, `reach.py`) resumes nobody until it
+  answers (`api.reached`), and then every tab a transient failure cut, at once, each told how
+  long it was out and why. A machine tab it did not cut is told as well.
+- **a transient failure** (`TRANSIENT`) while the API is reached is the tab's own, resumed after
+  `RETRY_SECONDS`, and each that follows it with no clean turn between after twice as long, up
+  to `RETRY_CAP_SECONDS`. Claude Code 2.1.295 reports a connection that fails, times out, is
+  refused or reset, a host name that does not resolve, a 5xx, repeated 529s and the proxy's 502
+  for an upstream it cannot reach as `server_error`, and an HTTP status or error it does not
+  classify as `unknown`.
 - **any other** (a credential, billing, a model or request refused) fails the same way until
   the user acts, so it is said to them (`agent.turn_failed`) and not resumed — except a refusal
   while the claude.ai sign-in is set, which its renewal fixes (`remotecontrol.py`).
@@ -41,7 +44,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-from . import activity, channel, claude_login
+from . import activity, channel, claude_login, reach
 from .events import Event, EventLog
 from .intent import save_json
 
@@ -94,14 +97,22 @@ def plan_view(reading: dict[str, Any] | None, now: float) -> dict[str, Any] | No
 REOPENED = "reopened"
 
 
-def continue_message(error: str) -> str:
+def continue_message(error: str, row: int = 1, out: str | None = None) -> str:
+    """`row` is how many turns in a row it has cut off, `out` the outage that cut this one."""
     if error == REOPENED:
         return ("Your last turn was cut off: your session ended under it (the machine "
                 "restarted, or your agent stopped) and was reopened on this conversation. A tool "
                 "call it was in may not have finished. Continue the work from where it stopped.")
-    cause = "the account's usage limit" if error == LIMIT else f"an API error ({error})"
-    return (f"Your last turn was cut off by {cause}, which is over. Continue the work from "
-            "where it stopped.")
+    if error == LIMIT:
+        return ("Your last turn was cut off by the account's usage limit, which is over. "
+                "Continue the work from where it stopped.")
+    if out is not None:
+        return (f"Your last turn was cut off: {out}. It answers again. Continue the work from "
+                "where it stopped.")
+    return (f"Your last turn was cut off by an API error ({error})"
+            + (f", the {row}th turn in a row; it may not be over, and this is another try"
+               if row > 3 else "")
+            + ". Continue the work from where it stopped.")
 
 
 class Limits:
@@ -119,6 +130,7 @@ class Limits:
         self._limited = False
         self._resets_at: float | None = None
         self._probe_at = 0.0
+        self._unreachable = False
         self._read_cut()
 
     def run(self, stop: threading.Event) -> None:
@@ -144,6 +156,10 @@ class Limits:
             save_json(self.session.paths.plan, {**event.data, "read_at": now})
             if self._limited and event.data["status"] in ALLOWED:
                 self._resume_limited(now)
+        elif event.type == "api.unreachable":
+            self._unreachable = True
+        elif event.type == "api.reached":
+            self._reached(event.data)
         elif event.tab is None:
             return
         elif event.type == "agent.reopened":
@@ -192,6 +208,8 @@ class Limits:
                 None if resets_at is None else resets_at + GRACE_SECONDS))
 
     def tick(self, now: float) -> None:
+        if self._unreachable:
+            return
         if self._limited:
             if self._resets_at is not None and now >= self._resets_at + GRACE_SECONDS:
                 self._resume_limited(now)
@@ -200,6 +218,20 @@ class Limits:
         for tab_id, (error, when) in list(self._cut.items()):
             if error in TRANSIENT and now >= when + self.retry_after(tab_id):
                 self._continue(tab_id, error)
+
+    def _reached(self, outage: dict[str, Any]) -> None:
+        self._unreachable = False
+        said = reach.outage(outage)
+        machine = self.session.intent.machine_tab()
+        cut = machine is not None and self._cut.get(machine.tab_id, ("",))[0] in TRANSIENT
+        for tab_id, (error, _) in list(self._cut.items()):
+            if error in TRANSIENT:
+                self._failures.pop(tab_id, None)
+                self._continue(tab_id, error, out=said)
+        if machine is not None and not cut:
+            self.events.emit("limits.outage_said", tab=machine.tab_id, deliver={
+                "content": f"From the daemon: {said}. It answers again, and the tabs it cut off "
+                           "were told to continue.", "meta": {"from": "daemon"}})
 
     def retry_after(self, tab_id: str) -> float:
         """How long a tab cut by a transient failure waits: doubled by each in a row."""
@@ -228,7 +260,8 @@ class Limits:
         tab = self.session.intent.tabs.get(tab_id)
         return tab is not None and (tab.machine or tab.janitor or tab.managed)
 
-    def _continue(self, tab_id: str, error: str, probe: bool = False) -> None:
+    def _continue(self, tab_id: str, error: str, probe: bool = False,
+                  out: str | None = None) -> None:
         """A tab the user sits in front of is theirs to resume; it stays cut until it works.
         A probe's continue is pushed through the hold (`channel.PROBE`)."""
         if not self._unattended(tab_id):
@@ -238,4 +271,4 @@ class Limits:
         if probe:
             meta[channel.PROBE] = "true"
         self.events.emit("limits.continued", tab=tab_id, error=error, deliver={
-            "content": continue_message(error), "meta": meta})
+            "content": continue_message(error, self._failures.get(tab_id, 1), out), "meta": meta})

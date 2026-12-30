@@ -31,6 +31,7 @@ from . import (claude_login, credential, credproxy, docwrite, documents, git, ho
                localtime, naming, settings)
 from .events import EventLog
 from .intent import JANITOR, TabIntent, load_json, save_json
+from .jobs import WAIT_MOST
 from .paths import Paths
 from .runtime import ContainerRuntime, ContainerSpec, Mount
 
@@ -43,6 +44,10 @@ CHANNEL = ("--channels", "plugin:raigolmi@raigolmi")
 # The machine's skills and MCP servers (`Paths.agent_plugins`): a folder of Claude Code
 # plugins, each loaded from where it is at every launch, so an edit needs no install.
 PLUGINS = "/agent/plugins"
+# How long Claude Code holds an MCP call before moving it to the background (120 s unless
+# told): past the longest `job_wait`, so a wait ends with the job's state and not with the tab
+# free to wait again beside it. A call longer still, as a build can be, goes to the background.
+CALL_HELD_SECONDS = WAIT_MOST + 30.0
 # The layer-authoring guide, a product doc under the source (`agents/guide/`).
 GUIDE = "agents/guide"
 TRANSFER = "/transfer"
@@ -81,7 +86,7 @@ not moved) or `tab.spinning` (it moves, and its working copy does not), with its
 the background tasks it said it waits on, and the processes in its agent's container and a body
 tab's sandbox toolbelt. Find from those whether the work it waits on is alive; a wait that is real
 is left alone. A wait on a job its evidence shows `paused` (past its prediction) is never
-real: the tab hears of the overrun only once its turn ends, so `unstick` it. A tab waiting in `job_wait` on a job still printing is never handed to you. Otherwise `unstick` it, with a note saying what had stopped and what to do
+real: the tab hears of the overrun at its next tool call or its turn's end, and a turn waiting on the job reaches neither, so `unstick` it. A tab waiting in `job_wait` on a job still printing is never handed to you. Otherwise `unstick` it, with a note saying what had stopped and what to do
 instead. A sandbox's body, view and anchor are yours to repair too, with
 `restart_body`, `rebuild_body` and `repair`; `reconcile` brings back the user's face and the
 door.
@@ -221,7 +226,9 @@ to another tab, tell the user which one and how to reach it, and do not do it he
   this machine's copy for another computer (`export_machine`; the user imports it there with
   `rai import <file>` in the AI terminal's `raigolmi` shell, after dropping the file on the
   window into ~/Transfer), a bug in RaiGolmi itself for the keeper to fix (`report_fault`) and a feature the user
-  asks for in RaiGolmi itself for it to build (`request_feature`),
+  asks for in RaiGolmi itself for it to build (`request_feature`), with what the keeper is doing
+  (`keeper`, its sessions' transcripts too), a word to steer it (`keeper_direct`) and the last
+  word on what it says is done (`keeper_accept`, `keeper_send_back`),
   and the body tabs it manages, which it steers with `direct`. The project work inside a body
   is that body's tab's.
 - **The janitor** repairs the machine's failures; nobody works in it.
@@ -308,6 +315,9 @@ with `docker commit`.
   sandbox changes toolbelt with `toolbelt_swap`.
 - An experiment is `exec`. Its writes land in the body's writable layer and are discarded on
   the next rebuild, which is what makes it an experiment.
+- `/work/.git/config` is read-only, so a branch keeps no upstream: push and pull by name
+  (`git push origin <branch>`, without `-u`). `git branch -d` still deletes the branch when it
+  says it could not write that file.
 
 ## Showing the user something
 
@@ -579,6 +589,7 @@ class Agents:
             # acceleration and keeps no scrollback behind it.
             "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1",
             "CLAUDE_CODE_DISABLE_MOUSE": "1",
+            "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": str(int(CALL_HELD_SECONDS * 1000)),
             # The user's settings' model; the entrypoint writes it into the tab's settings.json.
             "RAIGOLMI_MODEL": settings.current(self.paths, self.events).model,
         }

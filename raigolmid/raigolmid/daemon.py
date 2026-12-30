@@ -35,6 +35,7 @@ from .client import ApiClient, ApiError
 from .clipboard import ClipboardBridge
 from .coordinator import Coordinator
 from .limits import Limits
+from .reach import Reach
 from .lineout import LineOut
 from .rollback import Rollback
 from .remotecontrol import RemoteControl
@@ -156,6 +157,7 @@ class Daemon:
         self.coordinator = Coordinator(self.session, self.events, self.questions,
                                        self.channels)
         self.limits = Limits(self.session, self.events)
+        self.reach = Reach(self.paths, self.events)
         self.rollback = Rollback(self.session, self.events)
         self.line_out = LineOut(self.paths, self.events)
         self.stalls = Stalls(self.session, self.events)
@@ -239,6 +241,7 @@ class Daemon:
                              (lambda: self.channels.messages.run(self._stop), "messages"),
                              (lambda: self.coordinator.run(self._stop), "coordinator"),
                              (lambda: self.limits.run(self._stop), "limits"),
+                             (lambda: self.reach.run(self._stop), "reach"),
                              (lambda: self.rollback.run(self._stop), "rollback"),
                              (lambda: self.line_out.run(self._stop), "line-out"),
                              (lambda: self.stalls.run(self._stop), "stalls"),

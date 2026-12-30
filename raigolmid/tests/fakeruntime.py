@@ -39,6 +39,7 @@ from raigolmid.runtime.base import (
     ExecResult,
     ImageInfo,
     ImageInUse,
+    Program,
     RemoveBusy,
     RuntimeError_,
     require_bind_sources,
@@ -84,6 +85,7 @@ class FakeRuntime(ContainerRuntime):
         self.disk: DiskUsage | None = None
         # Each container's memory, by name, as a test sets it.
         self.cgroup_use: dict[str, CgroupUse] = {}
+        self.container_programs: dict[str, list[Program]] = {}
         self.exec_log: list[tuple[str, list[str]]] = []
         self.spawn_log: list[tuple[str, list[str], dict[str, str]]] = []
         # What a command run in a body answers, keyed on the joined argv. A command a
@@ -614,6 +616,12 @@ class FakeRuntime(ContainerRuntime):
         if rec is None or rec["status"] != "running":
             raise RuntimeError_(f"fake: no running container {container_id}")
         return self.cgroup_use.get(rec["name"], CgroupUse(working=0, oom_kills=0, cpu_usec=0))
+
+    def programs(self, container_id: str) -> list[Program]:
+        rec = next((r for r in self._containers.values() if r["id"] == container_id), None)
+        if rec is None or rec["status"] != "running":
+            raise RuntimeError_(f"fake: no running container {container_id}")
+        return self.container_programs.get(rec["name"], [])
 
     def disk_usage(self) -> DiskUsage:
         """`disk` as a test sets it; a test that has not, asks of a runtime that cannot answer."""

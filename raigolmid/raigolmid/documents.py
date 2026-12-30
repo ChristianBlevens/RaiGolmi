@@ -28,6 +28,7 @@ from typing import Any
 
 from . import docwrite, git
 from .events import Event
+from .localtime import clock
 
 LAYER_DOC = "LAYER.md"
 SESSION_START = "SESSION-START.md"
@@ -189,7 +190,7 @@ def record_incident(root: Path, event: Event) -> Path:
     incidents = root / INCIDENTS
     (incidents / FIXED).mkdir(parents=True, exist_ok=True)
     key = incident_key(event)
-    at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(event.ts))
+    at = clock(event.ts, "%Y-%m-%d %H:%M:%S")
     occurrence = f"```json\n{event.to_json()}\n```\n"
     # `<stamp>-<key>.md`, and the stamp holds no hyphen.
     open_ = sorted(d for d in incidents.glob("*.md") if d.name.split("-", 1)[1] == f"{key}.md")

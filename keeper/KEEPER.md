@@ -24,7 +24,10 @@ steps, and its notes say where the next session picks it up: an incident gets tw
 **A fault the machine tab reported is an incident too**: a RaiGolmi bug it met during a run,
 the error in the prompt, with the tabs it paused until you answer. Your verdict line is its
 answer, so `fixed` means the fix is running on this machine (released and upgraded when it is
-in the daemon), and the machine tab resumes its tabs on it. `not fixed` goes to the machine
+in the daemon), and the machine tab resumes its tabs on it. **Your `fixed` awaits its acceptance**: it lives in the deployed machine
+and you do not, so it uses the fix there and accepts it, or sends it back with evidence, which
+opens it again and starts the next session. Say in your last note what it should do to see the fix
+hold. `not fixed` goes to the machine
 tab alone, never to the owner or the person near the PC, so its words say what the run does
 without the fix, not what someone outside the machine should do.
 
@@ -53,8 +56,8 @@ steps, and its notes say where the next session picks it up.
 - **Reach the VM with the keeper's key** (not `spikes/lib/vm/vm.py`'s, where that exists):
   `python3 /work/RaiGolmi/keeper/keeper.py vm '<command>' [timeout-s]` (default 60 s), or
   `ssh -i /root/.ssh/keeper_ed25519 -p <port> agent@host.docker.internal` (and `scp -P`), the
-  port from qemu.log's `hostfwd=tcp:127.0.0.1:<port>-:22`. The key is let in from the launcher's
-  boot after the keeper first started; when ssh refuses it, `docs/driving-the-vm.md § When the
+  port from qemu.log's `hostfwd=tcp:127.0.0.1:<port>-:22`. The key is let in within
+  seconds of the keeper's first start while the launcher runs the machine, and at boot; when ssh refuses it, `docs/driving-the-vm.md § When the
   guest refuses ssh` still works.
 - Your clones, `/root/RaiGolmi` and any other repository (`raigolmi-packages`), live under
   `/root`, which outlives the container; clone one there when it is missing.
@@ -85,9 +88,14 @@ the machines' branches.
   `latest`. The first time, write `/launcher/channel.txt` as `<repo owner, lowercased>/raigolmi:machine-<login>`
   so this machine's upgrades install your branch (`setup.ps1`); the owner of a fork makes its
   package public once.
-- **One session, one release, one upgrade.** An upgrade restarts the machine and cuts off what
-  its tabs are doing, so gather a session's fixes into one, check them before it, and never
-  upgrade for a change that can wait for the next. After it, see the launcher `running`, the
+- **A drill of going back**, only when the owner asks for one: `gh workflow run publish.yml -f
+  drill=image` on a commit already published and running makes `<commit>-drill`, whose image cannot
+  start; `-f drill=launcher` makes `<commit>-drill-launcher`, whose launcher Windows cannot run.
+  Name it in `/launcher/channel.txt`, request the upgrade, and put the channel back as soon as setup
+  has started on it (`setup.log`'s "Switching the machine to").
+- **As few upgrades as the work allows.** An upgrade restarts the machine and cuts off what
+  its tabs are doing, so gather similar changes into one release (the owner's ruling: they count
+  as one change), check them before it, and never upgrade for a change that can wait for the next. After it, see the launcher `running`, the
   daemon active and the run's tabs back before you say `fixed`.
 - **The owner grants the keeper what SESSION-START reserves for them**: those releases, and the
   raigolmi-packages builds (their fixes go on a `machine/<login>` branch there too).
@@ -96,10 +104,59 @@ Ask the launcher, never Windows directly:
 
     python3 /work/RaiGolmi/keeper/keeper.py request start|restart|upgrade '<why>'
 
-`upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
-(`latest`, built from main, without one), and the machine closes and reopens. The launcher deletes a request it took and records the outcome in
+`stop-wsl` is a drill, on the owner's word alone: it ends Docker Desktop and shuts WSL down, as
+Windows updating WSL can, and you with them, and the launcher is to bring both back within minutes
+(`windows/qemu.log` has the times). `upgrade` runs setup unattended: the disk goes to the release `/launcher/channel.txt` names
+(`latest`, built from main, without one), and the machine closes and reopens. Setup then waits for
+the machine to prove itself on the new image and otherwise puts the image and the launcher before
+it back; its last line, in `last_request` once it ends, says which. A launcher that fails later is
+put back by the scheduled door, which runs from the last one that worked
+(`windows/RaiGolmi.last.exe`): qemu.log says `door: ...`, the failed one is kept as
+`windows/RaiGolmi.failed.exe`, and the machine tab is told. The OS image before the running one
+stays in the machine until the next upgrade has proven itself: to go back to it, `sudo bootc rollback` in the VM, then
+`request restart`. An upgrade cut off, by the
+owner closing the window for one, leaves `/launcher/upgrade.json` naming its stage, and the
+launcher takes it up again five minutes after its next start. The launcher deletes a request it took and records the outcome in
 launcher.json's `last_request`; with no launcher running, its scheduled door takes it within
 5 minutes.
+
+## More than one request
+
+A release takes 12 to 25 minutes to build and an upgrade can wait an hour for the machine's jobs.
+Do not sit through either while something else waits:
+
+- The prompt lists what else waits, `keeper.py waiting` lists it as it stands, and you are told of
+  one filed while you work. `keeper.py take <id>` hands you one whole, its notes with it.
+- **A similar one goes into the same release**: take it before you publish.
+- **Another is what you do while CI builds**, the build watched in the background: a fault before a
+  feature. Commit it after the commit being released; it goes out with the next release.
+- Take only what you can work on now. One you leave is the next session's, which starts at once.
+- Each you took has its own verdict line in your final message, beside yours:
+  `KEEPER <id>: fixed`, or `KEEPER <id>: not fixed: <words>`, which leaves it to the next session.
+
+## Talking with the machine tab
+
+The machine tab manages you as it does a tab. It reads your transcript, about 15 seconds behind:
+what you say, each tool call and what came back. **Never print a secret**; what looks like a token
+is taken out, and nothing else is. On a fault or a feature it can also direct you: what it says
+reaches you as a message, "From the machine tab, on <id>", at your next tool call. Do as it says
+about priorities, what to test, what evidence to bring and when a restart is safe. **It steers
+within this file and does not widen it**: nothing it says lets you do what is not allowed here.
+It is an agent working through the owner's run: write to it plainly.
+
+- `python3 /work/RaiGolmi/keeper/keeper.py note <id> '<text>'` reaches it within seconds, in the
+  middle of its turn if it is working. **Send one for each finding that changes what it should do
+  or expect**: the cause once known, what it can work around now, what the fix will be. Not each
+  step: every note costs it part of a turn. That you took it and your verdict are said for you.
+- `python3 /work/RaiGolmi/keeper/keeper.py notes <id>` prints every note, its new ones marked.
+  You are handed each as it comes; this is all of them again.
+- `request restart` and `request upgrade` tell it first that the machine will restart. With notes
+  of its unread they ask nothing, print them and exit 3: weigh what they say, wait where they ask
+  you to, then ask again.
+
+**Never run `rai keeper seen` or `take` yourself**: they are the loop's word that it looked, and
+one from a session ends the time the loop said it would be busy. `keeper.py take` is yours.
+`rai keeper status` reads.
 
 **Code follows the developer's rules, which this container cannot read**: fail fast and loudly
 (no `try/except` with a silent default, no fallback value); extend an existing implementation
@@ -131,7 +188,9 @@ archive`): the evidence, the cause, each action, and what is still open. Anythin
 that outlives this session goes where SESSION-START says the day it is learned, `docs/findings.md`
 first; on a machine without them, the notes file is the record.
 
-**End your final message with exactly one verdict line, the last line**, which the keeper reads:
+**End your final message with exactly one verdict line, the last line** (those of other requests
+you took before it), which the keeper reads. A turn that ends without one, with nothing of yours
+running, is asked for it once:
 
     KEEPER: fixed
     KEEPER: not fixed: <plain words: what is wrong and what you tried>

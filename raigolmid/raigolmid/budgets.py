@@ -59,13 +59,16 @@ def unset_message(body: str, held: dict[str, int], toml: str) -> str:
 
 def holding(kind: str, evidence: dict[str, Any]) -> str:
     """What the reading found holding `kind`, largest first, paths within the project: the
-    caches with their tools, the output's largest paths. Memory is read per project, so it
-    names nothing smaller."""
+    caches with their tools, the output's largest paths. Memory is read per project, and names
+    only what of it a program on the user's face held."""
     if kind == "caches":
         parts = [(f"`{c['path']}`" + (f" ({c['tool']})" if c["tool"] else ""), c["bytes"])
                  for c in sorted(evidence["caches"], key=lambda c: -c["bytes"])]
     elif kind == "output":
         parts = [(f"`{o['path']}`", o["bytes"]) for o in evidence["largest_output"]]
+    elif kind == "memory" and evidence["on_face"]:
+        return (f" {gb(evidence['on_face'])} of it was held by the project's own program run on "
+                "the user's face, not in your sandbox.")
     else:
         return ""
     if not parts:

@@ -53,6 +53,9 @@ upload of the face carries it. A new compositor must be wlroots-based (below). T
 - installs the GL drivers by name (on Fedora `mesa-dri-drivers mesa-libEGL mesa-libgbm`,
   with `install_weak_deps=False` they are otherwise dropped), a UTF-8 locale, a font and a
   cursor theme — without the last the face draws no pointer and reads as taking no input;
+- has sway 1.11 or newer (Fedora 44 has it). An older one keeps 4 KB of events for a client that is
+  not reading them, so an app that stalls a second or two under a moving pointer is cut off:
+  `Broken pipe` in its own output, and nothing in the face's log unless sway runs with `-V`;
 - carries `sh`, which a startup `exec` waits on the apps with (below);
 - starts a session bus at `$XDG_RUNTIME_DIR/bus` before the compositor. An app that keeps one
   window, as Firefox does, hands a second start to the first over it, so without it

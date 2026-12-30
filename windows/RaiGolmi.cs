@@ -48,40 +48,51 @@ static class Launcher
         Native.SetProcessDPIAware();
         int recoveries = args.Length == 2 && args[0] == RecoverFlag ? int.Parse(args[1]) : 0;
         bool door = args.Length == 1 && args[0] == DoorFlag;
+        bool byDoor = args.Length > 0 && args[0] == LastGood.ByDoor;
         using (var single = new Mutex(false, @"Local\RaiGolmi-launcher"))
         {
             if (!Own(single, recoveries > 0))
             {
                 // The door finds the launcher it would start, and leaves the user's desktop alone.
-                if (!door)
+                if (!door && !byDoor)
                     RaiseRunningInstance();
                 return 0;
             }
-            bool tookStart = false;
-            if (door)
+            bool tookStart = byDoor && args.Length == 2 && args[1] == LastGood.TookStart;
+            // The copy opened by hand starts the launcher too: the machine runs under one name, which
+            // setup and the door know it by.
+            if (door || LastGood.IsThis())
             {
-                string reason;
                 try
                 {
                     // A door outliving its setting (settings.ini edited by hand) opens nothing.
-                    if (!Settings.Load(Machine.Home).Keeper)
+                    if (door && !Settings.Load(Machine.Home).Keeper)
                         return 0;
-                    reason = Keeper.DoorReason(out tookStart);
+                    string reason = door ? Keeper.DoorReason(out tookStart) : "its last good copy was opened";
+                    if (reason == null)
+                        return 0;
+                    Log("door: starting the machine: " + reason);
+                    // For the launcher it starts, which holds it from here on.
+                    single.ReleaseMutex();
+                    Keeper.LastGood().Start(tookStart);
+                    return 0;
                 }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is LauncherError)
                 {
-                    DoorFailed(e.Message, false, recoveries);
+                    DoorFailed(e.Message, tookStart, recoveries);
                     return 1;
                 }
-                if (reason == null)
-                    return 0;
-                Log("door: starting the machine: " + reason);
             }
             Application.EnableVisualStyles();
+            // Before Prepare, whose boxes and disk picker make this thread's first controls: Windows
+            // Forms refuses the mode after them, which ended the launcher once a disk was chosen.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Machine machine;
             try
             {
-                machine = Machine.Prepare(recoveries, door || recoveries > 0);
+                machine = Machine.Prepare(recoveries, byDoor || recoveries > 0);
+                if (machine != null)
+                    machine.OpenedBy = recoveries > 0 ? "by the one before it" : byDoor ? "by the door" : "directly";
             }
             catch (Exception e)
             {
@@ -90,7 +101,7 @@ static class Launcher
                 string why = e is LauncherError ? e.Message : "starting the machine failed: " + e;
                 // A box would hold the mutex the door needs until somebody came: a successor and
                 // a launch with the keeper on (the sign-in one among them) may have nobody there.
-                if (door || recoveries > 0 || KeeperSetting())
+                if (byDoor || recoveries > 0 || KeeperSetting())
                     DoorFailed(why, tookStart, recoveries);
                 else
                 {
@@ -103,7 +114,6 @@ static class Launcher
                 return 0;        // the disk picker was cancelled
             if (tookStart && machine.Keeper != null)
                 machine.Keeper.Record("start", "the door started a launcher");
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             AppDomain.CurrentDomain.UnhandledException += (sender, e) => Crashed(machine, e.ExceptionObject);
             Application.Run(new Window(machine, recoveries));
             return 0;
@@ -112,7 +122,8 @@ static class Launcher
 
     // Passed to the launcher a recovering one starts, with how many recoveries in a row led to it.
     public const string RecoverFlag = "--recovered";
-    // The keeper's door, the scheduled task that starts a launcher when none runs and one should.
+    // The keeper's door, the scheduled task that starts a launcher when none runs and one should
+    // (LastGood).
     public const string DoorFlag = "--keeper-door";
 
     // Whether the keeper setting is on; false for settings that cannot be read, which no launch
@@ -324,6 +335,8 @@ class Machine
     public int MemoryMiB;
     // Why the machine has no sound card this start, or null when it has one.
     public string NoSound;
+    // What opened this launcher, for the log.
+    public string OpenedBy;
     // The keeper's side, while the keeper setting is on; null otherwise.
     public volatile Keeper Keeper;
 
@@ -559,10 +572,19 @@ class Window : Form
     bool windowsEnding;
     // setup.ps1 -Unattended, started for the keeper, while it runs with this launcher open.
     volatile bool upgrading;
-    // The shutdown in progress was asked for while a setup ran, which closes the window to
-    // upgrade: how it ends is setup's doing and never the user's decision, whether or not this
-    // launcher started that setup and whether or not it has ended since.
+    // The shutdown in progress was asked for by a setup closing the window to upgrade: how it
+    // ends is setup's doing and never the user's decision, whether or not this launcher started
+    // that setup and whether or not it has ended since. A person's close while setup runs is
+    // theirs, and leaves the machine closed.
     bool closedBySetup;
+    // The close being answered came from the title bar, the taskbar or Alt+F4, which send
+    // SC_CLOSE first; setup's Process.CloseMainWindow posts WM_CLOSE alone.
+    bool closeByHand;
+    // A setup was seen running, whoever started it, and its end has not been recorded.
+    bool setupSeen;
+    // Held from before this launcher starts a setup, which opens it seconds later: a close in
+    // between is told too (Keeper.TellOwnerClosed).
+    EventWaitHandle ownerClosed;
     Process setup;
     // A request from the keeper's inbox waits for the window's thread.
     volatile bool requestQueued;
@@ -604,6 +626,7 @@ class Window : Form
         keyboard = new Keyboard(this);
         if (machine.Keeper != null)
             machine.Keeper.Note = Note;
+        Keeper.OwnerOpened();
         if (machine.Ssh != null)
         {
             bridge = new Bridge(this, machine.Ssh);
@@ -652,18 +675,27 @@ class Window : Form
         // QEMU dies with this program: one outliving its window keeps the disk locked and the
         // ssh port taken, so no later launch could start, and nothing could reach it but ssh.
         job = Native.KillOnClose(qemu);
+        // Windows ends a session's programs from the highest level down, and QEMU, having no window,
+        // without asking. Above QEMU's level, this program is asked while the guest still runs.
+        if (!Native.SetProcessShutdownParameters(Native.EndedFirst, 0))
+            Note("Windows restarting may cut the guest off: SetProcessShutdownParameters: error " +
+                 Marshal.GetLastWin32Error());
         qemu.BeginErrorReadLine();
         qemu.BeginOutputReadLine();
         renderer = new Renderer(this, Note);
         new Thread(Connect) { IsBackground = true, Name = "display" }.Start();
         watcher = new System.Threading.Timer(delegate { Watch(); }, null, 5000, 10000);
+        NetworkWatch.Start(Note, () => machine.Keeper != null);
         ApplySetting(machine.Settings.ApplyKeepAwake);
+        WindowsRestart.Say(machine.OpenedBy, Note);
         if (machine.Keeper != null)
         {
             ApplySetting(machine.Settings.ApplyKeeperDoor);
             Note("keeper: the launcher before this one left " + (machine.Keeper.Left ?? "no launcher.json"));
             TellKeeper();
-            Keeper.Compose("up -d", Note);
+            // A container from another compose.yml is kept, as a session may be in it: DeliverKeeper
+            // makes it again between sessions.
+            Keeper.Compose("up -d --no-recreate", Note, true);
         }
         if (machine.NoSound != null)
             Warn(machine.NoSound);
@@ -715,6 +747,19 @@ class Window : Form
         {
             ShowSettings();
             m.Result = IntPtr.Zero;
+            return;
+        }
+        if (m.Msg == Native.WM_SYSCOMMAND && (m.WParam.ToInt64() & 0xFFF0) == Native.SC_CLOSE)
+        {
+            closeByHand = true;
+            try
+            {
+                base.WndProc(ref m);
+            }
+            finally
+            {
+                closeByHand = false;
+            }
             return;
         }
         // Answered here rather than by Form, whose answer to WM_QUERYENDSESSION is the close
@@ -1004,6 +1049,7 @@ class Window : Form
             if (retired != null)
                 retired.Retire();
             ApplySetting(s.ApplyKeeperDoor);
+            ApplySetting(s.ApplyStartAtLogin);
             ApplySetting(s.ApplyKeepAwake);
             Keeper.Compose("down", Note);
             return;
@@ -1038,6 +1084,7 @@ class Window : Form
         }
         machine.Settings.Keeper = true;
         ApplySetting(machine.Settings.ApplyKeeperDoor);
+        ApplySetting(machine.Settings.ApplyStartAtLogin);
         ApplySetting(machine.Settings.ApplyKeepAwake);
         TellKeeper();
         Keeper.Compose("up -d --build", Note);
@@ -1050,7 +1097,8 @@ class Window : Form
     // let it end and do the work in WM_ENDSESSION, with a reason registered for the screen it
     // shows while a program is still working (learn.microsoft.com, Shutdown Changes for
     // Windows Vista). The session ends once that message returns, and this process with it,
-    // taking QEMU (Native.KillOnClose), so it returns only when QEMU has exited. A forced end
+    // taking QEMU (Native.KillOnClose), so it returns only when QEMU has exited, or after
+    // SetupShutdown: a guest that hangs must not hold up a restart nobody is there for. A forced end
     // that does not wait (an update's restart can be one) cuts the guest off as a power loss
     // would; nothing a program does prevents that.
 
@@ -1084,8 +1132,10 @@ class Window : Form
         // Windows delivers by the hook's timeout.
         keyboard.Dispose();
         Note("waiting for the guest to shut down before Windows ends the session");
-        qemu.WaitForExit();
-        Note("QEMU exited with code " + qemu.ExitCode + " before Windows ended the session");
+        if (qemu.WaitForExit((int)SetupShutdown.TotalMilliseconds))
+            Note("QEMU exited with code " + qemu.ExitCode + " before Windows ended the session");
+        else
+            Note("the guest did not shut down within " + SetupShutdown.TotalMinutes + " minutes, so it ends with Windows");
     }
 
     // The end was cancelled after the guest was asked to shut down; it goes on shutting down
@@ -1437,6 +1487,72 @@ class Window : Form
         }
         if (machine.Keeper != null)
             BeginInvoke(new Action(MindKeeper));
+        try
+        {
+            TendGuest();
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        {
+            Note("ssh: what the guest is to be told could not be read: " + e.Message);
+        }
+    }
+
+    // --- what the running guest is handed ----------------------------------------------------
+
+    int tending;
+    string guestRefused;
+
+    // The logins as authorized_keys names them now, when that changed since the guest got them: the
+    // keeper writes its key there whenever it first starts, and boot is the only other time they
+    // are handed over. And that the launcher was put back, once (LastGood). On a thread of its own,
+    // since a guest that is still booting answers late; asked again each Watch tick until it takes it.
+    void TendGuest()
+    {
+        if (machine.Ssh == null || lastStatus == null || shutdownSent || exited)
+            return;
+        string logins = machine.Ssh.Logins();
+        LastGood kept = Keeper.LastGood();
+        bool putBack = File.Exists(kept.PutBackFile);
+        if ((logins == machine.Ssh.Handed && !putBack) || Interlocked.Exchange(ref tending, 1) == 1)
+            return;
+        new Thread(() =>
+        {
+            try
+            {
+                if (logins != machine.Ssh.Handed && Told(machine.Ssh.Run(TakeLogins, logins)))
+                {
+                    machine.Ssh.Handed = logins;
+                    Note("ssh: the guest takes the logins authorized_keys names now");
+                }
+                if (putBack && Told(machine.Ssh.Run(SayPutBack, Keeper.ReleaseSaid(), File.ReadAllText(kept.PutBackFile))))
+                    File.Delete(kept.PutBackFile);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                                      e is System.ComponentModel.Win32Exception)
+            {
+                Note("ssh: the guest could not be told: " + e.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref tending, 0);
+            }
+        }) { IsBackground = true, Name = "tend guest" }.Start();
+    }
+
+    // Over the file systemd-tmpfiles made from the boot credential (host/tmpfiles/raigolmi.conf),
+    // which sshd reads at each login: written beside it and renamed, so no login meets half of it.
+    const string TakeLogins = "printf %s \"$1\" | sudo sh -c 'cat > /run/raigolmi/ssh/agent.new && " +
+                              "mv /run/raigolmi/ssh/agent.new /run/raigolmi/ssh/agent'\n";
+    const string SayPutBack = "rai keeper undone \"$1 (its launcher alone)\" \"$1, with the launcher before it\" \"$2\"\n";
+
+    // Whether it did; what it said when not is logged once.
+    bool Told(Ssh.Result r)
+    {
+        string refused = r.Code == 0 ? null : "ssh exited " + r.Code + ": " + (r.Err + r.Out).Trim();
+        if (refused != null && refused != guestRefused)
+            Note("ssh: the guest did not take what the launcher tells it, and is asked again: " + refused);
+        guestRefused = refused;
+        return refused == null;
     }
 
     // --- the heartbeat: an outside dead-man's switch ------------------------------------------
@@ -1533,60 +1649,118 @@ class Window : Form
 
     // Whether the keeper has been started again since it was last there.
     bool keeperRetried;
-    bool keeperAlerting;
+    // Minding awaits Docker and ntfy.sh, and the ticks meanwhile leave it alone.
+    bool keeperMinding;
     // Docker Desktop starting at sign-in takes a few minutes, and compose up starts a built
     // container in seconds. A keeper not there this long after compose finished was not started by it.
     static readonly TimeSpan KeeperRetry = TimeSpan.FromMinutes(10);
+    // Why Docker did not answer when last asked, or null, and when that was. Asked while the keeper
+    // looks there too: one in a session may go hours before its silence counts as absence.
+    string dockerDown;
+    DateTime dockerAsked = DateTime.MinValue;
+    static readonly TimeSpan DockerEvery = TimeSpan.FromMinutes(2);
+    // Docker is asked again no sooner than this after a compose, which has itself given it a start's
+    // time (Keeper.DockerStarts), until its restarts are spent. It can end just after a compose that
+    // went well, as when the launcher has only now opened.
+    static readonly TimeSpan DockerRetry = TimeSpan.FromMinutes(1);
+    // The times Docker Desktop was restarted since the keeper was last there, and the last of them.
+    int dockerRepairs;
+    DateTime dockerRepaired;
+    // The first restart is Docker Desktop's alone, the second WSL's too. After that a person is
+    // told, and the second is repeated this far apart, as it stops whatever else runs in WSL.
+    const int DockerRepairs = 2;
+    static readonly TimeSpan DockerRepairEvery = TimeSpan.FromHours(1);
 
-    // On the window's thread, each Watch tick while the keeper setting is on: a keeper that is not
-    // there (Docker Desktop not running, its container failing) is started again; one still not
-    // there after that is the person's to fix, and they are told once, until it has been back.
+    // On the window's thread, each Watch tick while the keeper setting is on.
     async void MindKeeper()
     {
-        if (machine.Keeper == null || exited || keeperAlerting)
+        if (machine.Keeper == null || exited || keeperMinding)
             return;
         DeliverKeeper();
-        string absence = Keeper.Absence();
+        keeperMinding = true;
         try
         {
-            if (absence == null)
-            {
-                keeperRetried = false;
-                if (Keeper.AbsentAlertSent)
-                {
-                    Keeper.AbsentAlertSent = false;
-                    Note("keeper: it is there again");
-                }
-                return;
-            }
-            if (Keeper.ComposedWithin(KeeperRetry))
-                return;
-            if (keeperRetried && !Keeper.AbsentAlertSent)
-            {
-                keeperAlerting = true;
-                bool taken = await Alert("RaiGolmi needs you", RestartThePc + " The keeper, the helper " +
-                                         "outside RaiGolmi that repairs it, is not running: " + absence +
-                                         ". Docker Desktop may not have started.");
-                keeperAlerting = false;
-                if (taken)
-                    Keeper.AbsentAlertSent = true;
-            }
+            await TryKeeper();
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
-            keeperAlerting = false;
             Note("keeper: whether its alert was sent could not be kept: " + e.Message);
+        }
+        finally
+        {
+            keeperMinding = false;
+        }
+    }
+
+    // A keeper that is not there is started again, and Docker Desktop with it when that has gone:
+    // Windows updating WSL ends both. One still not there after that has either no Docker, which is
+    // restarted (Keeper.RepairDocker), or a container that fails; what neither brings back is the
+    // person's to fix, and they are told once, until it has been back.
+    async System.Threading.Tasks.Task TryKeeper()
+    {
+        string absence = Keeper.Absence();
+        bool due = !Keeper.ComposedWithin(dockerRepairs < DockerRepairs ? DockerRetry : KeeperRetry);
+        if (due && (absence != null || dockerDown != null || DateTime.UtcNow - dockerAsked >= DockerEvery))
+        {
+            dockerDown = await System.Threading.Tasks.Task.Run(Keeper.DockerDown);
+            dockerAsked = DateTime.UtcNow;
+            if (machine.Keeper == null || exited)
+                return;
+            // Docker is back: its keeper has the rest of its own time to be there.
+            due = dockerDown != null || !Keeper.ComposedWithin(KeeperRetry);
+        }
+        absence = absence ?? dockerDown;
+        if (absence == null)
+        {
+            keeperRetried = false;
+            dockerRepairs = 0;
+            if (Keeper.AbsentAlertSent)
+            {
+                Keeper.AbsentAlertSent = false;
+                Note("keeper: it is there again");
+            }
+            return;
+        }
+        if (!due)
+            return;
+        bool alert = keeperRetried;
+        if (keeperRetried && dockerDown != null)
+        {
+            if (dockerRepairs < DockerRepairs || DateTime.UtcNow - dockerRepaired >= DockerRepairEvery)
+            {
+                bool wsl = dockerRepairs > 0;
+                Note("keeper: Docker does not answer (" + dockerDown + "), so Docker Desktop is restarted" +
+                     (wsl ? ", and WSL with it" : ""));
+                if (dockerRepairs == 0)
+                    await System.Threading.Tasks.Task.Run(() => Keeper.KeepDockerLogs(Note));
+                dockerDown = await System.Threading.Tasks.Task.Run(() => Keeper.RepairDocker(wsl, Note));
+                dockerRepairs++;
+                dockerRepaired = DateTime.UtcNow;
+                Note("keeper: " + (dockerDown == null ? "Docker answers again at " + Keeper.Now() :
+                                   "Docker still does not answer: " + dockerDown));
+            }
+            alert = dockerDown != null && dockerRepairs >= DockerRepairs;
         }
         if (machine.Keeper == null || exited)
             return;
-        Note("keeper: not there (" + absence + "), so it is started again");
+        if (alert && !Keeper.AbsentAlertSent &&
+            await Alert("RaiGolmi needs you", RestartThePc + " The keeper, the helper outside RaiGolmi that " +
+                        "repairs it, is not running: " + (dockerDown == null ? absence :
+                        "Docker Desktop does not start, and restarting it did not help: " + dockerDown)))
+            Keeper.AbsentAlertSent = true;
+        if (machine.Keeper == null || exited)
+            return;
+        Note("keeper: not there at " + Keeper.Now() + " (" + absence + "), so it is started again");
         keeperRetried = true;
-        Keeper.Compose("up -d", Note);
+        Keeper.Compose("up -d", Note, startDocker: dockerDown != null);
     }
 
+    DateTime keeperRemade = DateTime.MinValue;
+
     // The keeper's files and the setup scripts from this launcher's release, written over the
-    // folder's that differ, and the container recreated once its loop is between sessions
-    // (Keeper.Deliver). A write that fails is said and tried again at the next tick.
+    // folder's that differ, and the container made again once its loop is between sessions
+    // (Keeper.Deliver, Outdated). With requests waiting that is under a minute, so nothing but a
+    // compose that runs holds it off. A write that fails is said and tried again at the next tick.
     void DeliverKeeper()
     {
         string outdated;
@@ -1603,8 +1777,9 @@ class Window : Form
             Note("keeper: its files could not be brought up to this launcher's release: " + e.Message);
             return;
         }
-        if (outdated == null || Keeper.ComposedWithin(KeeperRetry))
+        if (outdated == null || Keeper.ComposedWithin(TimeSpan.Zero) || DateTime.UtcNow - keeperRemade < KeeperRetry)
             return;
+        keeperRemade = DateTime.UtcNow;
         Note("keeper: " + outdated + ", so its container is recreated");
         Keeper.Compose("up -d --build --force-recreate", Note);
     }
@@ -1616,6 +1791,7 @@ class Window : Form
         if (machine.Keeper == null)
             return;
         TellKeeper();
+        BeginInvoke(new Action(ResumeUpgrade));
         if (requestQueued)
             return;
         Keeper.Request request = Keeper.Next();
@@ -1634,6 +1810,41 @@ class Window : Form
                 Note("keeper: " + Path.GetFileName(request.File) + " could not be acted on: " + e.Message);
             }
         }));
+    }
+
+    // Long enough after a start for the machine to say which jobs run, or for one that never will.
+    static readonly TimeSpan ResumeAfter = TimeSpan.FromMinutes(5);
+
+    // A setup this launcher did not start is the one that opened it, or a person's: how it ended is
+    // the last line it wrote. Then an upgrade cut off before it was proven (upgrade.json, which
+    // setup removes once it is over) is taken up again, as the keeper's own request is; setup
+    // counts the times and gives it up. On the window's thread, each Watch tick.
+    void ResumeUpgrade()
+    {
+        Keeper keeper = machine.Keeper;
+        if (keeper == null || exited || upgrading || draining || shutdownSent || recovering != null)
+            return;
+        if (Keeper.SetupRuns())
+        {
+            setupSeen = true;
+            return;
+        }
+        try
+        {
+            if (setupSeen)
+            {
+                setupSeen = false;
+                keeper.Record("upgrade", "setup ended: " + Keeper.SetupSaid());
+                Note("keeper: setup ended: " + Keeper.SetupSaid());
+            }
+            string stage = Keeper.Interrupted();
+            if (stage != null && DateTime.UtcNow - started >= ResumeAfter)
+                DrainForUpgrade("the upgrade cut off at '" + stage + "' is taken up again");
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        {
+            Note("keeper: how the upgrade stands could not be read: " + e.Message);
+        }
     }
 
     // A request is taken from the inbox once it is acted on, and what came of it is recorded.
@@ -1710,6 +1921,22 @@ class Window : Form
                 DrainForUpgrade("the keeper asked for an upgrade" +
                                 (request.Why != null ? ": " + request.Why : ""));
                 break;
+            // A drill of what Windows updating WSL can do: WSL ends, and Docker Desktop with it, and
+            // MindKeeper is to bring them back. WSL alone is no drill of that: a Docker Desktop
+            // still running starts its engine again by itself within seconds.
+            case "stop-wsl":
+                Keeper.Take(request);
+                keeper.Record("stop-wsl", "Docker Desktop is ended and WSL shut down, and the keeper with them");
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        Keeper.EndDockerDesktop(Note);
+                        Keeper.StopWsl(Note);
+                    }
+                    catch (System.ComponentModel.Win32Exception e) { Note("keeper: wsl could not be run: " + e.Message); }
+                });
+                break;
         }
     }
 
@@ -1783,6 +2010,15 @@ class Window : Form
                 draining = false;
                 if (exited)
                     return;
+                // Closed or restarting since the upgrade was asked for: a setup started now would
+                // open the machine over that, so the next start takes it up.
+                if (shutdownSent || recovering != null)
+                {
+                    Keeper.LeaveUpgrade();
+                    keeper.Record("upgrade", "the machine was closed before setup started; the upgrade is " +
+                                  "taken up at the next start");
+                    return;
+                }
                 Note("keeper: " + outcome);
                 keeper.Record("upgrade", outcome);
                 StartUpgrade();
@@ -1795,12 +2031,14 @@ class Window : Form
     void StartUpgrade()
     {
         Keeper keeper = machine.Keeper;
+        ownerClosed = Keeper.HoldOwnerClosed();
         try
         {
             setup = Keeper.StartSetup();
         }
         catch (Exception e) when (e is LauncherError || e is System.ComponentModel.Win32Exception)
         {
+            ownerClosed.Dispose();
             keeper.Record("upgrade", "refused: setup could not be started: " + e.Message);
             return;
         }
@@ -1819,6 +2057,7 @@ class Window : Form
         if (exited)
             return;
         int code = setup.ExitCode;
+        ownerClosed.Dispose();
         upgrading = false;
         Note("keeper: setup exited with code " + code);
         Keeper keeper = machine.Keeper;
@@ -1827,14 +2066,28 @@ class Window : Form
         keeper.Record("upgrade", (code == 0 ? "setup finished with the machine still running" :
                                   "setup failed with code " + code) + "; its output is in " + Keeper.SetupLog);
         TellKeeper();
-        // Setup waits five minutes for the guest to power off (common.ps1 Close-RaiGolmi) and
-        // then stops, leaving nobody to end a shutdown that hangs. OnQemuExited starts it again.
-        if (closedBySetup && !poweredOff)
+    }
+
+    // What a guest is given to shut down when nobody may be there to decide.
+    // One setup closed is powered off when it does not, whether or not setup still
+    // runs: a new image that hangs is one setup closes to go back from (common.ps1 Undo-Upgrade),
+    // and it waits a little longer than this.
+    static readonly TimeSpan SetupShutdown = TimeSpan.FromMinutes(5);
+
+    void PowerOffLate()
+    {
+        var deadline = new System.Windows.Forms.Timer { Interval = (int)SetupShutdown.TotalMilliseconds };
+        deadline.Tick += delegate
         {
-            Note("powered off without asking: setup ended before the guest had shut down");
+            deadline.Dispose();
+            if (exited || poweredOff || !closedBySetup)
+                return;
+            Note("powered off without asking: setup closed the machine and the guest did not shut down within " +
+                 SetupShutdown.TotalMinutes + " minutes");
             poweredOff = true;
             qemu.Kill();
-        }
+        };
+        deadline.Start();
     }
 
     // A failure the user has to know about: in the log, and in front of them.
@@ -1946,10 +2199,14 @@ class Window : Form
         e.Cancel = true;
         if (!shutdownSent)
         {
-            closedBySetup = upgrading || Keeper.SetupRuns();
+            closedBySetup = !closeByHand && Keeper.SetupCloses();
+            if (!closedBySetup)
+                OwnerCloses();
             try
             {
                 AskGuestToShutDown();
+                if (closedBySetup)
+                    PowerOffLate();
             }
             catch (Exception ex)
             {
@@ -1966,8 +2223,32 @@ class Window : Form
             }
             return;
         }
+        // Setup reached its own close with the guest already going down for the owner: it stays
+        // theirs, and nobody may be there to answer a box.
+        if (!closeByHand && Keeper.SetupCloses())
+            return;
+        // The owner closes the window setup is closing: from here on the close is theirs.
+        if (closedBySetup)
+        {
+            closedBySetup = false;
+            OwnerCloses();
+            return;
+        }
         // A second close while the guest is still shutting down is the user deciding.
         OfferPowerOff("RaiGolmi was asked to shut down and has not finished.");
+    }
+
+    // The machine stays closed. A setup that runs is told, so it opens nothing (common.ps1
+    // Owner-Closed), and the upgrade it was at is taken up again at the next start.
+    void OwnerCloses()
+    {
+        if (!Keeper.TellOwnerClosed())
+            return;
+        string said = "the owner closed the window during the upgrade, so the machine stays closed; the " +
+                      "upgrade is taken up again at the next start";
+        Note(said);
+        if (machine.Keeper != null)
+            machine.Keeper.Record("upgrade", said);
     }
 
     // As the machine's power button: the guest shuts itself down and QEMU then exits.
@@ -2017,6 +2298,12 @@ class Window : Form
             if (exited || e.CloseReason == CloseReason.WindowsShutDown)
                 return;
             e.Cancel = true;
+            if (closedBySetup)
+            {
+                closedBySetup = false;
+                OwnerCloses();
+                return;
+            }
             OfferPowerOff("RaiGolmi was asked to shut down and has not finished.");
         };
         dialog.Show(this);
@@ -2052,6 +2339,12 @@ class Window : Form
         if (why == null && qemu.ExitCode != 0 && !poweredOff && !shutdownSent &&
             (lastStatus != null || recoveries > 0))
             why = "QEMU exited with code " + qemu.ExitCode;
+        // Closing the window is how a person stops the machine, so with the keeper on a guest that
+        // powered itself off (any command in it can) is started again: `closed` is the owner's
+        // decision, which neither the keeper nor the door ever undoes.
+        if (why == null && machine.Keeper != null && qemu.ExitCode == 0 && !poweredOff && !shutdownSent &&
+            !windowsEnding && (lastStatus != null || recoveries > 0))
+            why = "the guest powered itself off, with nobody having closed the window";
         if (why != null)
         {
             Note("stopped: " + why);
@@ -2100,7 +2393,7 @@ class Window : Form
     async void ReportExit(bool alerted = false)
     {
         bool onPurpose = recovering == null && (shutdownSent || poweredOff || qemu.ExitCode == 0);
-        bool forSetup = upgrading || closedBySetup;
+        bool forSetup = closedBySetup;
         string log;
         lock (stderr) log = stderr.ToString();
         bool memoryRefused = log.Contains(MemoryMapRefused) && machine.Settings.Memory != Settings.DefaultMemory;
@@ -2298,6 +2591,11 @@ class Window : Form
     // in one sentence each.
     string Explain(string log)
     {
+        // Windows ends a program whose DLL is missing before it can say anything, so only the
+        // code tells: STATUS_DLL_NOT_FOUND, and STATUS_ENTRYPOINT_NOT_FOUND for one too old or new.
+        if (qemu.ExitCode == unchecked((int)0xC0000135) || qemu.ExitCode == unchecked((int)0xC0000139))
+            return "A library QEMU needs is missing from MSYS2 or does not match it, so the machine " +
+                   "cannot start. Run setup.bat, which installs what is missing.";
         if (machine.Settings.Venus && (log.Contains("venus") || log.Contains("blob")))
             return VenusRefused;
         if (log.Contains("WHPX: No accelerator found"))
@@ -2327,7 +2625,7 @@ sealed class Keeper
 {
     static readonly string Folder = Path.Combine(Launcher.Project, "keeper");
     static readonly string Inbox = Path.Combine(Folder, "inbox");
-    static readonly string Outbox = Path.Combine(Folder, "outbox");
+    public static readonly string Outbox = Path.Combine(Folder, "outbox");
     static readonly string StateFile = Path.Combine(Outbox, "launcher.json");
     public static readonly string SetupLog = Path.Combine(Outbox, "setup.log");
     static readonly string ComposeFile = Path.Combine(Folder, "compose.yml");
@@ -2418,6 +2716,8 @@ sealed class Keeper
             else
                 json.WriteString("why", why);
             json.WriteNumber("recoveries", recoveries);
+            json.WriteNumber("pc_memory_mib", Settings.HostMiB());
+            json.WriteNumber("pc_memory_free_mib", Settings.HostFreeMiB());
             if (last == null)
                 json.WriteNull("last_request");
             else
@@ -2440,7 +2740,7 @@ sealed class Keeper
         }
     }
 
-    static string Now() { return DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); }
+    public static string Now() { return DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); }
 
     // launcher.json is there: it exists only while the keeper setting is on.
     public static bool Wrote() { return File.Exists(StateFile); }
@@ -2495,8 +2795,7 @@ sealed class Keeper
     // carries the keeper's files (RaiGolmi.csproj embeds them as keeper/<name>) and the setup
     // scripts the keeper's upgrade runs (project/<name>), whose pins name the QEMU this launcher
     // is built for. On a folder that is not a git checkout they are written over the folder's,
-    // and the container is recreated, between sessions, while its loop runs another keeper.py:
-    // the loop keeps the code it loaded, and `compose up -d` leaves a running container as it is.
+    // and the container is made again, between sessions, when it was made from others (Outdated).
     // A running setup has read its scripts whole, so writing them under it changes nothing it
     // does. A git checkout's files are git's: setup brings it forward to the release's commit
     // (common.ps1 Update-Checkout), and its container is recreated the same way.
@@ -2552,29 +2851,37 @@ sealed class Keeper
         return written;
     }
 
-    // Why the keeper's container is to be recreated now, or null: it is there, between sessions
-    // (a session is cut off by a recreate), and its loop runs a keeper.py other than the one this
-    // launcher carries and has written. A keeper.py from before keeper.json named its own writes
-    // no `source`.
+    static readonly string[] ContainerFiles = { "Dockerfile", "compose.yml" };
+
+    // Why the keeper's container is to be made again now, or null: it is there, between sessions
+    // (a session is cut off by it), and it was made from another Dockerfile or compose.yml than
+    // this launcher carries and has written, which the launcher's opening leaves as it is. The loop
+    // takes up another keeper.py itself (keeper.py `renew`); one from before that names no
+    // `container`, so it is made again too, and with it the loop.
     public static string Outdated()
     {
         if (Absence() != null)
             return null;
-        byte[] carried = Carried(CarriedPrefix + "keeper.py");
-        if (!File.ReadAllBytes(Path.Combine(Folder, "keeper.py")).AsSpan().SequenceEqual(carried))
-            return null;
-        string state, source;
+        var carried = new List<byte>();
+        foreach (string name in ContainerFiles)
+        {
+            byte[] file = Carried(CarriedPrefix + name);
+            if (!File.ReadAllBytes(Path.Combine(Folder, name)).AsSpan().SequenceEqual(file))
+                return null;
+            carried.AddRange(file);
+        }
+        string state, container;
         using (var doc = JsonDocument.Parse(File.ReadAllText(KeeperFile)))
         {
             state = doc.RootElement.GetProperty("state").GetString();
-            source = doc.RootElement.TryGetProperty("source", out JsonElement s) ? s.GetString() : null;
+            container = doc.RootElement.TryGetProperty("container", out JsonElement s) ? s.GetString() : null;
         }
         if (state == "repairing")
             return null;
-        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(carried)).ToLowerInvariant();
-        if (source == sha)
+        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(carried.ToArray())).ToLowerInvariant();
+        if (container == sha)
             return null;
-        return "its loop runs keeper.py " + (source ?? "from before keeper.json named it") +
+        return "its container was made from " + (container ?? "files from before it said which") +
                ", and this launcher carries " + sha;
     }
 
@@ -2640,7 +2947,7 @@ sealed class Keeper
         public string Refused;
     }
 
-    static readonly string[] Kinds = { "start", "restart", "upgrade" };
+    static readonly string[] Kinds = { "start", "restart", "upgrade", "stop-wsl" };
 
     // The oldest request, or null when there is none.
     public static Request Next()
@@ -2713,18 +3020,31 @@ sealed class Keeper
 
     // --- the door ----------------------------------------------------------------------------
 
+    public static LastGood LastGood()
+    {
+        return new LastGood(Application.StartupPath, Machine.Home, StateFile, Launcher.Log);
+    }
+
+    // The release this machine was last upgraded to (common.ps1 $releaseRecord), as setup says it.
+    public static string ReleaseSaid()
+    {
+        string record = Path.Combine(Machine.Home, "release.txt");
+        string release = File.Exists(record) ? File.ReadAllText(record).Trim() : "";
+        return release.Length < 40 ? "built here" : release.Substring(0, 12) + release.Substring(40);
+    }
+
     // Why the door starts a launcher, or null when it leaves things as they are. Asked holding
     // the launcher's mutex, so no launcher runs: a start or an upgrade request, or a launcher.json
     // that says the machine should be running while the launcher that wrote it is gone (it
     // crashed, Windows restarted under it, or the setup that closed it to upgrade ended without
     // opening it again). A start is taken here; an upgrade is left for the launcher the door
-    // starts. While that setup runs, every request waits: a QEMU started now would hold the
-    // files setup is replacing.
+    // starts. While a setup runs, everything waits for it: a QEMU started now would hold the
+    // files setup is replacing, and a new launcher that ends is setup's to go back from.
     public static string DoorReason(out bool tookStart)
     {
         tookStart = false;
         Written w = Read();
-        if (w.State == "upgrading" && SetupRuns() && DateTime.UtcNow - w.At < UpgradeMost)
+        if (SetupRuns() && DateTime.UtcNow - w.At < UpgradeMost)
             return null;
         string reason = null;
         foreach (Request r in Requests())
@@ -2774,6 +3094,82 @@ sealed class Keeper
         }
     }
 
+    // Whether a setup is closing this window now: common.ps1 Close-RaiGolmi holds this event from
+    // before it asks until the launcher has gone. build.ps1 closes the window the same way without
+    // setup's mutex, and opens nothing the launcher could tell had failed, so it counts as a person.
+    public static bool SetupCloses()
+    {
+        EventWaitHandle closing;
+        if (!EventWaitHandle.TryOpenExisting(@"Local\RaiGolmi-setup-closing", out closing))
+            return false;
+        closing.Dispose();
+        return SetupRuns();
+    }
+
+    const string OwnerClosedEvent = @"Local\RaiGolmi-closed-by-owner";
+
+    public static EventWaitHandle HoldOwnerClosed()
+    {
+        return new EventWaitHandle(false, EventResetMode.ManualReset, OwnerClosedEvent);
+    }
+
+    // An upgrade asked for and not begun, as setup records one cut off (common.ps1 Read-Upgrade).
+    public static void LeaveUpgrade()
+    {
+        if (!File.Exists(UpgradeFile))
+            Durable.Write(UpgradeFile, "{\"release\": \"\", \"image\": \"\", \"stage\": \"waiting\", \"tries\": 0}");
+    }
+
+    static readonly string UpgradeFile = Path.Combine(Machine.Home, "upgrade.json");
+
+    // Setup holds this event while it runs (setup.ps1), set while the machine is closed because its
+    // owner closed it. False when no setup runs to be told.
+    public static bool TellOwnerClosed()
+    {
+        EventWaitHandle closed;
+        if (!EventWaitHandle.TryOpenExisting(OwnerClosedEvent, out closed))
+            return false;
+        using (closed)
+            closed.Set();
+        return true;
+    }
+
+    public static void OwnerOpened()
+    {
+        EventWaitHandle closed;
+        if (!EventWaitHandle.TryOpenExisting(OwnerClosedEvent, out closed))
+            return;
+        using (closed)
+            closed.Reset();
+    }
+
+    // The stage an upgrade was cut off at (common.ps1 Record-Stage), or null when none was.
+    public static string Interrupted()
+    {
+        if (!File.Exists(UpgradeFile))
+            return null;
+        try
+        {
+            using (var doc = JsonDocument.Parse(File.ReadAllText(UpgradeFile)))
+                return doc.RootElement.GetProperty("stage").GetString();
+        }
+        catch (Exception e) when (e is JsonException || e is KeyNotFoundException || e is InvalidOperationException)
+        {
+            throw new IOException(UpgradeFile + " is not what setup writes: " + e.Message);
+        }
+    }
+
+    // The last thing the unattended setup said.
+    public static string SetupSaid()
+    {
+        if (!File.Exists(SetupLog))
+            return SetupLog + " does not exist";
+        // Shared, because the shell that writes it can outlive setup by a moment.
+        using (var log = new StreamReader(new FileStream(SetupLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
+            return log.ReadToEnd().Split('\n').Select(line => line.Trim()).LastOrDefault(line => line.Length > 0) ??
+                   SetupLog + " is empty";
+    }
+
     static bool Alive(int pid)
     {
         if (pid == Environment.ProcessId)
@@ -2781,7 +3177,7 @@ sealed class Keeper
         try
         {
             using (Process p = Process.GetProcessById(pid))
-                return p.ProcessName == Process.GetCurrentProcess().ProcessName;
+                return p.ProcessName == global::LastGood.Name;
         }
         catch (ArgumentException)
         {
@@ -2791,31 +3187,238 @@ sealed class Keeper
 
     // --- Docker --------------------------------------------------------------------------------
 
-    // Why Docker cannot run the keeper, in plain words, or null when it can. `docker version`
-    // asks the engine as well as the command, so it fails while Docker Desktop is not running.
+    // Why Docker cannot run the keeper, in plain words, or null when it can.
     public static string DockerRefusal()
     {
-        Ssh.Result r;
-        try
-        {
-            r = Ssh.Finish(Process.Start(Docker("version")));
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
+        string down = DockerDown();
+        if (down == null)
+            return null;
+        if (down == NoDocker)
             return "The keeper needs Docker Desktop, and it is not installed (Windows has no docker " +
                    "command). Install Docker Desktop from docker.com, start it, set it to start when " +
                    "you sign in, then turn the keeper on again.";
-        }
-        if (r.Code == 0)
-            return null;
         return "The keeper needs Docker Desktop running, and it is not answering. Start Docker " +
-               "Desktop, set it to start when you sign in, then turn the keeper on again.\n\n" +
-               "docker version said: " + (r.Err.Length > 0 ? r.Err : r.Out.Trim());
+               "Desktop, set it to start when you sign in, then turn the keeper on again.\n\n" + down;
     }
 
-    static ProcessStartInfo Docker(string arguments)
+    const string NoDocker = "Windows has no docker command";
+
+    // Why the engine does not answer, or null when it does. `docker version` asks the engine as
+    // well as the command, and waits without end on one that is stuck.
+    public static string DockerDown()
     {
-        var info = new ProcessStartInfo("docker", arguments);
+        try
+        {
+            var (code, said) = Run(Docker("version"), TimeSpan.FromMinutes(1));
+            return code == 0 ? null : "docker version " + Ended(code) + ": " + said;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return NoDocker;
+        }
+    }
+
+    public static string Ended(int? code)
+    {
+        return code == null ? "did not finish" : "exited with code " + code;
+    }
+
+    // One command to its end, or killed at `most` with a null code. What it said is on one line. A
+    // program it left running may hold its output open, so that is not waited on for long.
+    public static (int? Code, string Said) Run(ProcessStartInfo info, TimeSpan most)
+    {
+        using (Process p = Process.Start(info))
+        {
+            var said = new[] { p.StandardError.ReadToEndAsync(), p.StandardOutput.ReadToEndAsync() };
+            bool ended = p.WaitForExit((int)most.TotalMilliseconds);
+            string killed = ended ? "" : Kill(p) + " ";
+            System.Threading.Tasks.Task.WaitAll(said, 5000);
+            string text = killed + string.Join(" ", said.Where(t => t.IsCompletedSuccessfully).Select(t => t.Result));
+            return (ended ? p.ExitCode : (int?)null,
+                    string.Join(" ", text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries)));
+        }
+    }
+
+    // A program and what it started, ended. One Windows will not end is left running, as raised
+    // here it would end this launcher, and the machine with it. What came of it, in words.
+    static string Kill(Process p)
+    {
+        try
+        {
+            p.Kill(true);
+            return "it was ended";
+        }
+        catch (Exception e) when (e is InvalidOperationException || e is AggregateException ||
+                                  e is System.ComponentModel.Win32Exception)
+        {
+            return "it could not be ended: " + e.Message;
+        }
+    }
+
+    // Docker Desktop.exe two folders above the docker command on the PATH (resources\bin), which
+    // holds wherever it was installed; null when it is not there.
+    static string DockerDesktop()
+    {
+        foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        {
+            string bin = folder.Trim().Trim('"');
+            if (bin.Length == 0 || !File.Exists(Path.Combine(bin, "docker.exe")))
+                continue;
+            string exe = Path.GetFullPath(Path.Combine(bin, "..", "..", "Docker Desktop.exe"));
+            if (File.Exists(exe))
+                return exe;
+        }
+        return null;
+    }
+
+    // Docker Desktop stopped and started, with `wsl --shutdown` between when `wsl`: its engine runs
+    // in WSL, whose virtual machine can be what is stuck. The machine's QEMU is not in WSL, so
+    // neither reaches it or its disk. Why Docker still does not answer, or null once it does.
+    // Takes minutes; for a thread of its own.
+    public static string RepairDocker(bool wsl, Action<string> note)
+    {
+        // Found before anything is stopped: what could not be started again is left as it is.
+        string desktop = DockerDesktop();
+        if (desktop == null)
+            return "Docker Desktop.exe is not beside the docker command, so it was not restarted";
+        try
+        {
+            var (code, said) = Run(Docker("desktop stop --force"), TimeSpan.FromMinutes(2));
+            note("keeper: docker desktop stop --force " + Ended(code) + ": " + said);
+            EndDockerDesktop(note);
+            if (wsl)
+                StopWsl(note);
+            LaunchDocker(desktop, note);
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            return "Docker Desktop could not be restarted: " + e.Message;
+        }
+        return AwaitDocker();
+    }
+
+    public static void StopWsl(Action<string> note)
+    {
+        ProcessStartInfo info = Captured(Path.Combine(Environment.SystemDirectory, "wsl.exe"), "--shutdown");
+        info.Environment["WSL_UTF8"] = "1";     // UTF-16 without it
+        var (code, said) = Run(info, TimeSpan.FromMinutes(2));
+        note("keeper: wsl --shutdown " + Ended(code) + " at " + Now() + ": " + said);
+    }
+
+    // Through the shell, so it inherits none of this program's handles.
+    static void LaunchDocker(string desktop, Action<string> note)
+    {
+        Process.Start(new ProcessStartInfo(desktop) { UseShellExecute = true })?.Dispose();
+        note("keeper: started " + desktop + " at " + Now());
+    }
+
+    // Docker Desktop up before a compose, when it does not answer: after Windows restarts it starts
+    // by itself only if its owner has it do so, and it can end while the machine runs. One that is
+    // starting is waited on, and one that does not come up is RepairDocker's.
+    static void StartDocker(Action<string> note)
+    {
+        string down = DockerDown();
+        if (down == null)
+            return;
+        note("keeper: Docker does not answer at " + Now() + ": " + down);
+        string desktop = DockerDesktop();
+        if (desktop == null)
+            return;
+        Process[] running = Process.GetProcessesByName("Docker Desktop");
+        foreach (Process p in running)
+            p.Dispose();
+        try
+        {
+            if (running.Length == 0)
+                LaunchDocker(desktop, note);
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            note("keeper: Docker Desktop could not be started: " + e.Message);
+            return;
+        }
+        down = AwaitDocker();
+        note("keeper: " + (down == null ? "Docker answers at " + Now() : "Docker still does not answer: " + down));
+    }
+
+    // Why Docker does not answer after the time a start is given, or null once it does.
+    static string AwaitDocker()
+    {
+        DateTime until = DateTime.UtcNow + DockerStarts;
+        string down;
+        while ((down = DockerDown()) != null && DateTime.UtcNow < until)
+            Thread.Sleep(10000);
+        return down;
+    }
+
+    // What a Docker Desktop start is given before it counts as failed.
+    static readonly TimeSpan DockerStarts = TimeSpan.FromMinutes(5);
+
+    // Docker Desktop's processes, in this sign-in alone, ended: a repair's, when its own stop left
+    // some, and the drill's. Its Windows service (com.docker.service) runs outside it.
+    public static void EndDockerDesktop(Action<string> note)
+    {
+        int session;
+        using (Process self = Process.GetCurrentProcess())
+            session = self.SessionId;
+        foreach (Process p in Process.GetProcesses())
+            using (p)
+            {
+                string name = p.ProcessName;
+                if (name != "Docker Desktop" && !name.StartsWith("com.docker.", StringComparison.Ordinal))
+                    continue;
+                try
+                {
+                    if (p.SessionId != session)
+                        continue;
+                    p.Kill();
+                    note("keeper: ended " + name + " (" + p.Id + "), " +
+                         (p.WaitForExit(10000) ? "gone at " + Now() : "and it is still there"));
+                }
+                catch (InvalidOperationException)
+                {
+                    // It ended by itself.
+                }
+                catch (System.ComponentModel.Win32Exception e)
+                {
+                    note("keeper: " + name + " could not be ended: " + e.Message);
+                }
+            }
+    }
+
+    // The end of each of Docker Desktop's own logs, put where the keeper can read them: they say
+    // why it failed, and Docker goes on writing over them.
+    public static void KeepDockerLogs(Action<string> note)
+    {
+        const int most = 1 << 20;
+        string logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                   "Docker", "log");
+        try
+        {
+            string kept = Path.Combine(Outbox, "docker.run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            foreach (string log in Directory.GetFiles(logs, "*.log", SearchOption.AllDirectories))
+                using (var from = new FileStream(log, FileMode.Open, FileAccess.Read,
+                                                 FileShare.ReadWrite | FileShare.Delete))
+                {
+                    string to = Path.Combine(kept, Path.GetRelativePath(logs, log));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    from.Seek(-Math.Min(most, from.Length), SeekOrigin.End);
+                    using (var file = File.Create(to))
+                        from.CopyTo(file);
+                }
+            note("keeper: Docker Desktop's logs are kept in " + kept);
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+        {
+            note("keeper: Docker Desktop's logs could not all be kept: " + e.Message);
+        }
+    }
+
+    static ProcessStartInfo Docker(string arguments) { return Captured("docker", arguments); }
+
+    public static ProcessStartInfo Captured(string program, string arguments)
+    {
+        var info = new ProcessStartInfo(program, arguments);
         info.UseShellExecute = false;
         info.CreateNoWindow = true;
         info.RedirectStandardOutput = true;
@@ -2824,6 +3427,10 @@ sealed class Keeper
         info.StandardErrorEncoding = Encoding.UTF8;
         return info;
     }
+
+    // Far past the image's first build. One stuck on an engine that does not answer would
+    // otherwise hold off everything that waits for it (ComposedWithin).
+    static readonly TimeSpan ComposeMost = TimeSpan.FromHours(1);
 
     // Compose runs now, and when the last one finished.
     static int composing;
@@ -2836,16 +3443,19 @@ sealed class Keeper
     }
 
     // docker compose on the keeper's compose.yml, on a thread of its own: the image's first build
-    // takes minutes. What it prints goes to `note`, and how it ended.
-    public static void Compose(string arguments, Action<string> note)
+    // takes minutes. What it prints goes to `note`, and how it ended. `startDocker`: Docker Desktop
+    // is started first when it is not up.
+    public static void Compose(string arguments, Action<string> note, bool startDocker = false)
     {
         string command = "compose -f " + Ssh.Quote(ComposeFile) + " " + arguments;
         Interlocked.Increment(ref composing);
         new Thread(() =>
         {
-            note("keeper: docker " + command);
             try
             {
+                if (startDocker)
+                    StartDocker(note);
+                note("keeper: docker " + command);
                 using (var p = new Process { StartInfo = Docker(command) })
                 {
                     DataReceivedEventHandler said = (sender, e) =>
@@ -2858,6 +3468,11 @@ sealed class Keeper
                     p.Start();
                     p.BeginOutputReadLine();
                     p.BeginErrorReadLine();
+                    if (!p.WaitForExit((int)ComposeMost.TotalMilliseconds))
+                    {
+                        note("keeper: docker compose " + arguments + " did not finish in an hour; " + Kill(p));
+                        return;
+                    }
                     p.WaitForExit();
                     note("keeper: docker compose " + arguments + " exited with code " + p.ExitCode);
                 }
@@ -3011,6 +3626,8 @@ class Ssh
 {
     const string Host = "raigolmi";
     public string Key, Config, Credential;
+    // The public keys the guest lets in, as it was last handed them.
+    public string Handed;
     // The project folder's transfer\, where ~/Transfer/out empties to: inside the folder the
     // keeper mounts, so a file the machine sends reaches it too.
     public string Outbox;
@@ -3043,16 +3660,10 @@ class Ssh
         if (!File.Exists(pub))
             throw new LauncherError(s.Key + " has no public half beside it. Delete it and start " +
                                     "RaiGolmi again, and a new pair is made.");
-        // The guest installs this for the desktop user at boot (host/tmpfiles/raigolmi.conf):
-        // the launcher's key, and any in authorized_keys beside the program, which is how
-        // another machine driving the VM gets in.
-        var keys = new StringBuilder(File.ReadAllText(pub).Trim() + "\n");
-        string others = Path.Combine(Application.StartupPath, "authorized_keys");
-        if (File.Exists(others))
-            foreach (string line in File.ReadAllLines(others))
-                if (line.Trim().Length > 0)
-                    keys.Append(line.Trim() + "\n");
-        File.WriteAllText(s.Credential, "io.systemd.credential:ssh.authorized_keys.agent=" + keys,
+        // The guest installs this for the desktop user at boot (host/tmpfiles/raigolmi.conf), and
+        // is handed what changes while it runs (Window.TendGuest).
+        s.Handed = s.Logins();
+        File.WriteAllText(s.Credential, "io.systemd.credential:ssh.authorized_keys.agent=" + s.Handed,
                           Encoding.ASCII);
         // Trusted on first use for one run: every disk has its own host key, and the forward
         // is on the loopback only.
@@ -3075,6 +3686,19 @@ class Ssh
             "" }), new UTF8Encoding(false));
         OwnerOnly(s.Config);
         return s;
+    }
+
+    // The launcher's key, and any in authorized_keys beside the program, which is how the keeper
+    // and another machine driving the VM get in.
+    public string Logins()
+    {
+        var keys = new StringBuilder(File.ReadAllText(Key + ".pub").Trim() + "\n");
+        string others = Path.Combine(Application.StartupPath, "authorized_keys");
+        if (File.Exists(others))
+            foreach (string line in File.ReadAllLines(others))
+                if (line.Trim().Length > 0)
+                    keys.Append(line.Trim() + "\n");
+        return keys.ToString();
     }
 
     // Windows' OpenSSH refuses a private key, and a config file, that anyone but the user,
@@ -3887,6 +4511,11 @@ static class Native
     static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint size);
 
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    // The application range is 0x100 to 0x3FF and a process starts at 0x280 (learn.microsoft.com,
+    // SetProcessShutdownParameters).
+    public const uint EndedFirst = 0x300;
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetProcessShutdownParameters(uint level, uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", SetLastError = true)]
@@ -3897,7 +4526,7 @@ static class Native
     [DllImport("kernel32.dll")] public static extern IntPtr GetModuleHandle(string name);
 
     public const int WM_CLIPBOARDUPDATE = 0x031D;
-    public const int WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016, WM_SYSCOMMAND = 0x0112;
+    public const int WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016, WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
     public const uint MF_STRING = 0x0, MF_SEPARATOR = 0x800;
     [DllImport("user32.dll")] public static extern IntPtr GetSystemMenu(IntPtr hwnd, bool revert);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

@@ -13,7 +13,9 @@ the only thing anyone should need to do is turn the PC back on if it goes off.
 1. In the BIOS/UEFI: virtualization on, and **power on after AC loss** ("Restore on AC power
    loss: Power On").
 2. **Automatic sign-in**: `netplwiz`, untick *Users must enter a user name and password*
-   (or Sysinternals Autologon). Without it, nothing starts after a restart.
+   (or Sysinternals Autologon). Without it, nothing starts after a power cut, and after an update's
+   restart only if Windows signs you back in itself. `windows\qemu.log` says at each start whether
+   it is on (`windows: automatic sign-in`).
 3. **Never sleep**: Settings → System → Power → *Sleep: Never* when plugged in. The screen may turn off.
 4. **Windows Update**: set *active hours* to cover the whole day you can, or pause updates for
    the time away. A restart is survived, but each one costs the run a few minutes.
@@ -32,7 +34,8 @@ the only thing anyone should need to do is turn the PC back on if it goes off.
 7. On a fresh disk, do the three sign-ins the bottom terminal walks you through (README § The
    first start).
 8. In the window's top-left **Settings**:
-   - *Start RaiGolmi when I sign in to Windows*: on
+   - *Start RaiGolmi when I sign in to Windows*: on (with the keeper on, a machine that was running
+     is reopened at sign-in even with this off)
    - *Keep Windows awake while RaiGolmi runs*: on (the keeper being on does this too)
    - *Memory*: what the run needs (8 GB unless it needs more; sizes this PC cannot spare are greyed out)
    - *Venus (Vulkan)*: on if the run needs the GPU
@@ -50,8 +53,8 @@ the only thing anyone should need to do is turn the PC back on if it goes off.
    `raigolmi` package public, since `setup.bat` downloads it without a sign-in. Without a fork
    the keeper keeps its fixes committed in its own clone on the `raigolmi-keeper-home` volume.
 10. Once `windows\authorized_keys` in the RaiGolmi folder has a line ending `raigolmi-keeper`
-    (the keeper writes it when its container first starts), close the RaiGolmi window and open
-    it again, so the machine lets the keeper in.
+    (the keeper writes it when its container first starts), the running machine is handed it
+    within seconds: `windows\qemu.log` says `the guest takes the logins authorized_keys names now`.
 11. Check, a few minutes later: `keeper\outbox\keeper.json` says `healthy`, and
     `keeper\outbox\keeper.log` shows its checks passing.
 

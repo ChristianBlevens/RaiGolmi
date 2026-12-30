@@ -8,6 +8,12 @@ services:
   keeper:
     build: .
     container_name: raigolmi-keeper
+    # Docker's init is process 1 and reaps what a session's commands leave: keeper.py reaps only
+    # what it started, and thousands of dead processes make every walk of /proc slow.
+    init: true
+    # A session's tests and emulated machines stay within this: WSL may take half of the PC's
+    # memory, and the machine this keeper keeps runs beside it, outside WSL.
+    mem_limit: 8g
     restart: unless-stopped
     volumes:
       - ..:/work/RaiGolmi

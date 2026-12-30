@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+import time
 from typing import Any, Callable
 
 from . import api, catalog, disk, hostsurfaces, jobs, naming, permissions
@@ -29,6 +30,7 @@ from .channel import Channels
 from .library import Library, served_to_tabs
 from . import coordinator
 from .events import EventLog
+from .faults import Faults
 from .intent import JANITOR
 from .paths import Paths
 from .questions import PERMISSIONS_ABSENT, Questions, parse_permissions
@@ -108,6 +110,7 @@ def tab_status(session: Session, questions: Questions, channels: Channels,
                    if own_copy is not None and key == str(own_copy)},
         # The one account every tab spends: how widely to work (`limits.plan_view`).
         "plan": full["plan"],
+        "unreachable": full["unreachable"],
     }
     if gone is not None:
         out["body_note"] = (f"your body '{gone}' is no longer defined: its directory no longer "
@@ -118,6 +121,7 @@ def tab_status(session: Session, questions: Questions, channels: Channels,
     if tab is not None and tab.machine:
         # The face it is trying off the user's screen (`try_face`), which only it drives.
         out["trial"] = full["face_runtime"]["trial"]
+        out["keeper"] = Faults(session.paths, session.events).line(time.time())
     if instance is None:
         out["scope_note"] = note
     else:
