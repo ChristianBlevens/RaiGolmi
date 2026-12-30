@@ -96,7 +96,9 @@ COPY host/systemd/fstrim-timer.conf      /usr/lib/systemd/system/fstrim.timer.d/
 COPY host/systemd/fstrim-service.conf    /usr/lib/systemd/system/fstrim.service.d/raigolmi.conf
 COPY host/systemd/journald.conf          /usr/lib/systemd/journald.conf.d/raigolmi.conf
 COPY host/systemd/coredump.conf          /usr/lib/systemd/coredump.conf.d/raigolmi.conf
-COPY host/bootc/kargs.toml              /usr/lib/bootc/kargs.d/10-raigolmi.toml
+COPY host/systemd/raigolmi-root-allocation.service \
+     /usr/lib/systemd/system/raigolmi-root-allocation.service
+COPY host/systemd/root-allocation.sh     /usr/libexec/raigolmi/root-allocation
 COPY host/systemd/runtime-watchdog.conf  /usr/lib/systemd/system.conf.d/raigolmi-watchdog.conf
 #  Docker's images unpacked only: containerd's image store, Docker 29's default, also keeps
 #  every layer compressed as the registry sent it, which nothing here reads.
@@ -117,9 +119,11 @@ RUN ln -s /usr/share/raigolmi/profile-sway.sh /etc/profile.d/raigolmi-sway.sh &&
     ln -s ../raigolmi-image-proven.service \
           /usr/lib/systemd/user/sway-session.target.wants/raigolmi-image-proven.service && \
     chmod 0755 /usr/libexec/raigolmi/set-timezone /usr/libexec/raigolmi/follow-display \
-          /usr/libexec/raigolmi/image-proven /usr/libexec/raigolmi/docker-store && \
+          /usr/libexec/raigolmi/image-proven /usr/libexec/raigolmi/docker-store \
+          /usr/libexec/raigolmi/root-allocation && \
     systemctl enable docker.service sshd.service raigolmi-timezone.service \
-        raigolmi-firewall.service raigolmi-trim.service raigolmi-docker-store.service && \
+        raigolmi-firewall.service raigolmi-trim.service raigolmi-docker-store.service \
+        raigolmi-root-allocation.service && \
     systemctl mask bootc-fetch-apply-updates.timer && \
     systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service
 

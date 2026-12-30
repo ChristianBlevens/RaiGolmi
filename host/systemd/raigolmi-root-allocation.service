@@ -1,0 +1,11 @@
+# host/systemd/root-allocation.sh
+[Unit]
+Description=RaiGolmi: an ext4 root allocates a file's blocks as it is written
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/raigolmi/root-allocation
+
+[Install]
+WantedBy=multi-user.target
