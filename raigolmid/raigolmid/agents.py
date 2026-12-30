@@ -31,6 +31,7 @@ from . import (claude_login, credential, credproxy, docwrite, documents, git, ho
                localtime, naming, settings)
 from .events import EventLog
 from .intent import JANITOR, TabIntent, load_json, save_json
+from .jobs import WAIT_MOST
 from .paths import Paths
 from .runtime import ContainerRuntime, ContainerSpec, Mount
 
@@ -43,6 +44,10 @@ CHANNEL = ("--channels", "plugin:raigolmi@raigolmi")
 # The machine's skills and MCP servers (`Paths.agent_plugins`): a folder of Claude Code
 # plugins, each loaded from where it is at every launch, so an edit needs no install.
 PLUGINS = "/agent/plugins"
+# How long Claude Code holds an MCP call before moving it to the background (120 s unless
+# told): past the longest `job_wait`, so a wait ends with the job's state and not with the tab
+# free to wait again beside it. A call longer still, as a build can be, goes to the background.
+CALL_HELD_SECONDS = WAIT_MOST + 30.0
 # The layer-authoring guide, a product doc under the source (`agents/guide/`).
 GUIDE = "agents/guide"
 TRANSFER = "/transfer"
@@ -310,6 +315,9 @@ with `docker commit`.
   sandbox changes toolbelt with `toolbelt_swap`.
 - An experiment is `exec`. Its writes land in the body's writable layer and are discarded on
   the next rebuild, which is what makes it an experiment.
+- `/work/.git/config` is read-only, so a branch keeps no upstream: push and pull by name
+  (`git push origin <branch>`, without `-u`). `git branch -d` still deletes the branch when it
+  says it could not write that file.
 
 ## Showing the user something
 
@@ -581,6 +589,7 @@ class Agents:
             # acceleration and keeps no scrollback behind it.
             "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1",
             "CLAUDE_CODE_DISABLE_MOUSE": "1",
+            "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": str(int(CALL_HELD_SECONDS * 1000)),
             # The user's settings' model; the entrypoint writes it into the tab's settings.json.
             "RAIGOLMI_MODEL": settings.current(self.paths, self.events).model,
         }

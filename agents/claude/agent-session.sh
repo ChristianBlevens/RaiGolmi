@@ -69,6 +69,9 @@ git config --global safe.directory /work
 # and the user is the one who merges it.
 git config --global user.name "Claude (${RAIGOLMI_TAB})"
 git config --global user.email "agent@raigolmi.local"
+# /work's .git/config is read-only (raigolmid/git.py). A branch started from a remote one is
+# otherwise given an upstream there, which git reports as an error it could not write.
+git config --global branch.autoSetupMerge false
 
 # The daemon serves this tab's socket once it hears the tab open, which can be just after
 # this container starts; the hooks and the MCP server must not run before it answers.

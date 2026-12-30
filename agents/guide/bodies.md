@@ -127,7 +127,8 @@ PipeWire finds no server; point it at ALSA (SDL: `SDL_AUDIODRIVER=alsa`).
 The working copy is a git repository: tabs commit there as themselves
 (`Claude (<tab>) <agent@raigolmi.local>`), and the user reads and merges their work with git.
 Make a new body's working copy a repository (`git init`, a first commit) when you create it. Its
-`.git/hooks` and `.git/config` are read-only in the toolbelt, the face and every tab.
+`.git/hooks` and `.git/config` are read-only in the toolbelt, the face and every tab, so a branch
+has no upstream there: push and pull by name (`git push origin <branch>`, without `-u`).
 
 ## Running it
 
