@@ -93,6 +93,52 @@ def test_commits_head_no_longer_holds_are_declared_set_aside(h):
     assert p.owed(BODY) is None
 
 
+def test_a_commit_made_in_another_copy_is_owed_by_no_tab_here(h, tmp_path):
+    _name_principles(h)
+    here, there, origin = h.session.working_copy(BODY), tmp_path / "there", tmp_path / "o.git"
+
+    def git(repo, *args):
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                              cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def made_there(message):
+        git(there, "commit", "-q", "--allow-empty", "-m", message)
+        return git(there, "rev-parse", "HEAD")
+
+    branch = git(here, "branch", "--show-current")
+    git(tmp_path, "init", "-q", "--bare", "-b", branch, str(origin))
+    git(here, "remote", "add", "origin", str(origin))
+    git(here, "push", "-q", "origin", branch)
+    git(tmp_path, "clone", "-q", str(origin), str(there))
+    p = Principles(h.session, h.events)
+    p.owed(BODY)
+
+    # Its own, out by a push, then back under another copy's work: still its own.
+    own = _commit(h, "own, pushed")
+    git(here, "push", "-q", "origin", f"{branch}:topic")
+    git(there, "fetch", "-q")
+    git(there, "merge", "-q", "--ff-only", "origin/topic")
+    theirs = [made_there("theirs"), made_there("theirs again")]
+    git(there, "push", "-q", "origin", branch)
+    git(here, "pull", "-q", "--ff-only", "origin", branch)
+    after = _commit(h, "own, on top of theirs")
+    assert [c["commit"] for c in p.owed(BODY)["commits"]] == [own, after]
+    assert [c["commit"] for c in p.owed(BODY)["commits"]] == [own, after]
+    (arrived,) = p.ledger("myapi")["since_check"]
+    assert arrived["kind"] == "arrived" and arrived["commits"] == 2
+    assert [arrived["first"], arrived["last"]] == theirs
+
+    p.declare(BODY, [{"commit": sha, "for": "f", "judged_by": "j", "holds": True}
+                     for sha in (own, after)])
+    assert p.owed(BODY) is None
+    git(here, "push", "-q", "origin", branch)
+    git(there, "pull", "-q", "--ff-only", "origin", branch)
+    made_there("theirs alone")
+    git(there, "push", "-q", "origin", branch)
+    git(here, "pull", "-q", "--ff-only", "origin", branch)
+    assert p.owed(BODY) is None, "nothing here but another copy's"
+
+
 def test_the_machine_tab_is_asked_to_check_only_when_there_are_declarations(h):
     _name_principles(h)
     m = Machine(h)

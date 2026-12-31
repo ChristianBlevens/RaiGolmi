@@ -165,6 +165,35 @@ def run(args: list[str], repo: Path, check: bool = True, timeout: int = 120,
     return _git([*config, *args], repo, env, check, timeout, input)
 
 
+def fetched(repo: Path, base: str) -> set[str]:
+    """The commits `base` does not hold that this copy first had by fetching them, so were
+    made in another: read from its remote-tracking refs' reflogs, which name what moved each
+    ref. A commit a push took out first is this copy's own, whatever fetch brings it back (a
+    pull request merged on the remote). One no reflog accounts for is not in the answer."""
+    # Every remote's moves together, newest first.
+    moves = [(sha, action.startswith(("fetch", "pull"))) for sha, _, action in (
+        line.partition(" ") for line in run(
+            ["log", "-g", "--remotes", "--format=%H %gs"], repo).stdout.splitlines())]
+    if not moves:
+        return set()
+    beyond = set(run(["rev-list", "--stdin"], repo,
+                     input="\n".join([f"^{base}", *(sha for sha, _ in moves)])).stdout.split())
+    moves = [move for move in moves if move[0] in beyond]
+    found: set[str] = set()
+    at = 0
+    while at < len(moves):
+        end = at
+        while end < len(moves) and moves[end][1]:
+            end += 1
+        if end > at:
+            # Fetches with no push between them, against everything the remotes held before.
+            found.update(run(["rev-list", "--stdin"], repo, input="\n".join(
+                [f"^{base}", *(sha for sha, _ in moves[at:end]),
+                 *(f"^{sha}" for sha, _ in moves[end:])])).stdout.split())
+        at = end + 1
+    return found
+
+
 def clone(url: str, into: Path, timeout: int = 1800, github: str | None = None) -> None:
     """`git clone --no-checkout <url> <into>`: the caller checks out the commit it wants.
     Run from `into`'s parent with no repository named, since there is none yet."""

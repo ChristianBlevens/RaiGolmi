@@ -7,7 +7,9 @@ last declared, its Stop hook asks it (`owed`, folded into `agent_stop.decide`'s 
 declare each new commit — what it was for, what it was judged by, and whether that holds — and
 any work set aside or reverted, with why (`declare`). HEAD is read on the host, as `stalls.py`
 reads it. A body's first reading is where its declarations start: nothing is owed for the
-history before it.
+history before it, nor for a commit made in another copy, which a fetch or pull brought here
+(`git.fetched`): no tab here did that work, so one could only invent what it was judged by. The
+ledger says how many arrived so, and which.
 
 The rows go to the body's ledger (`Paths.principles_ledger`) beside every direction the machine
 tab sends that body's tabs, so the machine tab reads its own steering next to the work across
@@ -127,6 +129,9 @@ class Principles:
             logged = git.run(["log", "--reverse", "--format=%H %s", f"{checked}..{head}"],
                              repo).stdout.splitlines()
             left = git.run(["rev-list", f"{head}..{checked}"], repo).stdout.split()
+            unsettled = [sha for sha, _, _ in (line.partition(" ") for line in logged)
+                         if sha not in declared]
+            fetched = git.fetched(repo, checked) if unsettled else set()
         except git.GitError as exc:
             # Said, never raised: this is asked as a turn ends, which must still end.
             if body not in self._unread:
@@ -134,14 +139,29 @@ class Principles:
                 self.events.emit("principles.unread", tab=tab_id, body=body, error=str(exc))
             return None
         self._unread.discard(body)
+        arrived = [sha for sha in unsettled if sha in fetched]
+        if arrived:
+            self._settle_arrived(tab_id, body, checked, arrived)
         new = [(sha, subject) for sha, _, subject in (line.partition(" ") for line in logged)
-               if sha not in declared]
+               if sha not in declared and sha not in fetched]
         if not new and not left:
             with self._lock:
                 self._bodies[body] = {"checked": head, "declared": []}
                 self._save()
             return None
         return body, head, doc, new, left
+
+    def _settle_arrived(self, tab_id: str, body: str, checked: str, arrived: list[str]) -> None:
+        """Commits made in another copy, kept as declared so they are asked of nobody, and said
+        once in the ledger."""
+        with self._lock:
+            state = self._bodies[body]
+            if state["checked"] != checked or set(arrived) <= set(state["declared"]):
+                return                              # another call settled them meanwhile
+            state["declared"] = sorted(set(state["declared"]) | set(arrived))
+            self._append(body, [{"kind": "arrived", "tab": tab_id, "commits": len(arrived),
+                                 "first": arrived[0], "last": arrived[-1]}])
+            self._save()
 
     def owed(self, tab_id: str) -> dict[str, Any] | None:
         """What the tab's Stop hook asks it to declare, or None."""

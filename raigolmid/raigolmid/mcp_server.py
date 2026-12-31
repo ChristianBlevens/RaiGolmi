@@ -622,6 +622,7 @@ def build_server(client: ApiClient):
 
     @tool(server, description="Machine tab only: a body's principles doc and its ledger since "
                              "your last check: each commit its tabs declared, work set aside, "
+                             "commits that arrived from another copy (asked of no tab), "
                              "and the directions you sent its tabs. Read when the daemon asks "
                              "for a principles check or audit.")
     def principles(body: str, rows: Count = 60) -> dict[str, Any]:
