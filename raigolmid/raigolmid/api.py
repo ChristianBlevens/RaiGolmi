@@ -39,6 +39,7 @@ from .library import Library
 from .questions import PERMISSIONS_ABSENT, QuestionError, Questions, parse_permissions
 from .registry import RegistryError
 from .jobs import JobError
+from .sessiontime import SessionTimeError
 from .memory import Memory
 from .session import Session, SessionError
 from .viewing import Viewing
@@ -128,6 +129,10 @@ def build_methods(session: Session, events: EventLog, questions: Questions,
         "keeper_waiting": lambda: {"faults": faults.waiting()},
         # Setup's, once it has gone back from an upgrade (common.ps1 Undo-Upgrade).
         "keeper_undone": lambda release, back_on, why: faults.undone(release, back_on, why),
+        # A body's jobs with their briefs and how each ended, the janitor's too (`jobs.py`).
+        "job_ledger": lambda body, rows=60: session.jobs.ledger(body, rows),
+        # And its sessions with the lessons they left (`sessiontime.py`).
+        "session_ledger": lambda body, rows=60: session.session_time.ledger(body, rows),
         # The launcher's, before the keeper's upgrade restarts the machine (`jobs.py`).
         "keeper_restarting": lambda cause: session.jobs.restarting(cause),
         "version": lambda: {"protocol": PROTOCOL_VERSION, "epoch": session.epoch},
@@ -349,7 +354,8 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             result = fn(*call.args, **call.kwargs)
         except (SessionError, QuestionError, MessageError, HistoryError, CatalogError,
-                RegistryError, DocumentError, JobError, EventLogError) as exc:
+                RegistryError, DocumentError, JobError, SessionTimeError,
+                EventLogError) as exc:
             self._send({"id": request_id, "ok": False, "error": str(exc),
                         "kind": type(exc).__name__})
         except Exception as exc:                       # noqa: BLE001

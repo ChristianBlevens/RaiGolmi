@@ -45,7 +45,8 @@ SOCKET = "raigolmid.sock"
 # never a shell in a sandbox, which is a project's.
 MACHINE = ("version", "status", "list_items", "events", "container_logs", "journal",
            "crash_logs", "machine_state", "search_packages", "restart_agent", "repair",
-           "reconcile", "rediscover", "unstick", "tell", "disk", "memory")
+           "reconcile", "rediscover", "unstick", "tell", "disk", "memory", "job_ledger",
+           "session_ledger")
 
 # Of the full table, what a face reaches: a read-only view of the machine, and every sandbox's
 # toolbelt by name (a face works with every body). Beyond it, what the user does themselves,
@@ -110,6 +111,8 @@ def tab_status(session: Session, questions: Questions, channels: Channels,
                    if own_copy is not None and key == str(own_copy)},
         # The one account every tab spends: how widely to work (`limits.plan_view`).
         "plan": full["plan"],
+        # This session's time, granted and worked, and its body's lessons (`sessiontime.py`).
+        "session_time": session.session_time.view(tab_id),
         "unreachable": full["unreachable"],
     }
     if gone is not None:
@@ -171,7 +174,9 @@ def _talking(session: Session, questions: Questions, channels: Channels,
             session.release(tab_id)
         # A turn an API error cut off is not done: it is resumed (`limits.py`).
         done = not busy and error is None and channels.turn_done(
-            tab_id, questions.tab_state(tab_id) is None)
+            tab_id, questions.tab_state(tab_id) is None
+            and not session.jobs.asked_by(tab_id)
+            and tab_id not in dict(session.session_time.requests()))
         return session.agent_activity(tab_id, busy, channel_seq, done, error)
 
     return {
@@ -222,14 +227,20 @@ def build_tab_methods(session: Session, questions: Questions, channels: Channels
         "exec": lambda cmd, cwd="/work", timeout=300.0, expect=None, basis="": (
             session.exec(here(), cmd, cwd, timeout) if expect is None
             else session.jobs.exec(tab_id, here(), cmd, cwd, expect, basis)),
-        "job_start": lambda name, cmd, expect, basis, cwd="/work": session.jobs.start(
-            tab_id, here(), name, cmd, expect, basis, cwd),
+        "job_start": lambda name, cmd, expect, basis, question, smallest, against, cwd="/work":
+            session.jobs.propose(tab_id, here(), name, cmd, expect, basis, question, smallest,
+                                 against, cwd),
         "job_wait": lambda name, timeout=jobs.WAIT_MOST: session.jobs.wait(tab_id, name,
                                                                            timeout),
         "job_defend": lambda name, reason, observed, expect_more: session.jobs.defend(
             tab_id, name, reason, observed, expect_more),
         "job_stop": lambda name, reason: session.jobs.stop(tab_id, name, reason),
         "jobs": lambda: session.jobs.list(tab_id),
+        "time_request": lambda minutes, reason: session.session_time.request(tab_id, minutes,
+                                                                             reason),
+        "session_lesson": lambda cause, change: session.session_time.lesson(tab_id, cause,
+                                                                            change),
+        "session_close": lambda did: session.session_time.close(tab_id, did),
         # Asked by its Stop hook; declared by the tab (`principles.py`).
         "principles_owed": lambda: session.principles.owed(tab_id),
         "declare_principles": lambda commits, set_aside=None: session.principles.declare(

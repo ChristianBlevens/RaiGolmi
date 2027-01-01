@@ -30,6 +30,17 @@ since a prediction far too long hides a fault as well as one too short. The end 
 job as first seen, so a toolbelt recreated later never turns an exit into "gone", and it
 withdraws an overrun notice still waiting in the tab's channel (`withdraws`).
 
+**A job is argued before it runs** (`propose`, a tab's `job_start`): its brief says what the run
+is to learn and what that decides (`question`), why nothing cheaper answers it (`smallest`), and
+the case against running it (`against`). One predicted past its body's `[pace]`
+`unapproved_job_minutes` is an ask, not yet a job (`_asks`, kept in `Paths.job_asks`): the machine
+tab answers it for a tab it manages and the user for any other (`coordinator.py` puts it to them),
+and a yes starts it (`approve`). A short job whose defence takes it past that is the same ask,
+since a low prediction would otherwise be the way around it; it stays paused until the yes. The
+machine tab's own jobs start on their brief while it manages tabs, since nobody is there to ask.
+The brief, who approved it and how many times the same command ran before are in its ledger row,
+which the machine tab and the janitor read (`ledger`).
+
 A job belongs to the tab that holds its sandbox. When that tab hands its work on, both pass to the
 tab that takes it over as they stand (`hand_on`), and its opening message names the jobs still
 running (`handed_on_line`). A tab that closes with no successor ends its jobs (`close`), each end
@@ -86,6 +97,8 @@ SEEN_SECONDS = 60.0
 RECENT_SECONDS = 300.0
 # How much of the end of what a job printed `wait` and `jobs` hand back.
 TAIL_CHARS = 3000
+# What a job's brief says, each with words.
+BRIEF = ("question", "smallest", "against")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # The overrun that ends a job, and how many ledger rows `start` gives.
 STRIKES = 3
@@ -122,7 +135,28 @@ def command_key(cmd: list[str]) -> list[str]:
     return [PurePosixPath(words[0]).name, *words[1:2]] if words else []
 
 
-def _cause(reason: str) -> str:
+def brief_lines(brief: dict[str, str] | None) -> str:
+    if brief is None:
+        return "It has no brief: it was started by `exec`."
+    return (f"To learn: {brief['question']}\nWhy nothing cheaper: {brief['smallest']}\n"
+            f"Against it: {brief['against']}")
+
+
+def ask_line(ask: dict[str, Any]) -> str:
+    """A job waiting for a yes, as whoever gives it reads it."""
+    said = f"{ask['name']!r} ({' '.join(ask['cmd'])}), "
+    if (defence := ask["defence"]) is None:
+        said += f"predicted to take {ask['expect']} s: {ask['basis']}"
+    else:
+        said += (f"started on a prediction of {ask['expect']} s, is paused past it and asks for "
+                 f"{defence['expect_more']} s more: {defence['reason']} "
+                 f"(seen: {defence['observed']})")
+    if ask["reruns"]:
+        said += f". The same command has run {ask['reruns']} time(s) before"
+    return f"{said}.\n{brief_lines(ask['brief'])}"
+
+
+def cause_words(reason: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", reason.lower()).split())
 
 
@@ -133,6 +167,9 @@ class Jobs:
         self.path = session.paths.jobs
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, dict[str, Any]]] = load_json(self.path, "jobs") or {}
+        # Jobs waiting for a yes, by tab and name.
+        self._asks: dict[str, dict[str, dict[str, Any]]] = (
+            load_json(session.paths.job_asks, "jobs waiting for approval") or {})
         # The planned restart's cause and when its hold on new jobs ends (`restarting`).
         self._restart: tuple[str, float] | None = None
         self._seen_saved = 0.0
@@ -152,9 +189,16 @@ class Jobs:
             for job in named.values():
                 # One an earlier daemon started was last known running as it started.
                 job.setdefault("seen", job["started"])
+                # And one started before jobs were argued has no brief.
+                for key, unsaid in (("brief", None), ("approved", None), ("reruns", 0)):
+                    job.setdefault(key, unsaid)
 
     def _save(self) -> None:
         save_json(self.path, self._jobs)
+
+    def _save_asks(self) -> None:
+        """Under `_lock`."""
+        save_json(self.session.paths.job_asks, self._asks)
 
     # --- the ledger --------------------------------------------------------------------
 
@@ -162,14 +206,50 @@ class Jobs:
         tab = self.session.intent.tabs.get(tab_id)
         return tab.body if tab is not None else None
 
-    def similar(self, body: str | None, cmd: list[str]) -> list[dict[str, Any]]:
+    def _rows(self, body: str | None) -> list[dict[str, Any]]:
         if body is None:
             return []
         path = self.session.paths.job_ledger(body)
-        if not path.exists():
-            return []
+        return list(read_lines(path)) if path.exists() else []
+
+    def similar(self, body: str | None, cmd: list[str]) -> list[dict[str, Any]]:
         key = command_key(cmd)
-        return [r for r in read_lines(path) if command_key(r["cmd"]) == key][-SIMILAR_ROWS:]
+        return [r for r in self._rows(body) if command_key(r["cmd"]) == key][-SIMILAR_ROWS:]
+
+    def _reruns(self, body: str | None, cmd: list[str]) -> int:
+        """How many jobs of this very command the body's tabs have run."""
+        return sum(r["cmd"] == cmd for r in self._rows(body))
+
+    def ledger(self, body: str, rows: int = 60) -> dict[str, Any]:
+        """The body's last jobs, each with its brief and how it ended, and those waiting for a
+        yes: which tests answered what they were for, and which were run again."""
+        if body not in self.session.catalogue.bodies:
+            raise JobError(f"no body {body!r} is defined; defined: "
+                           f"{', '.join(sorted(self.session.catalogue.bodies)) or 'none'}")
+        every = self._rows(body)
+        return {"body": body, "jobs": every[-rows:], "omitted": max(0, len(every) - rows),
+                "waiting": [{"tab": tab, **ask} for tab, ask in self.asks()
+                            if self._body(tab) == body]}
+
+    def ran(self, tab_id: str, since: float) -> list[str]:
+        """What the tab's jobs took since then, a line per command, the longest first."""
+        took: dict[tuple[str, ...], list[int]] = {}
+        for row in self._rows(self._body(tab_id)):
+            if row.get("tab") == tab_id and row["at"] >= since:
+                took.setdefault(tuple(row["cmd"]), []).append(row["seconds"])
+        with self._lock:
+            for job in self._jobs.get(tab_id, {}).values():
+                if "end" not in job:
+                    took.setdefault(tuple(job["cmd"]), []).append(self._seconds(job))
+        return [f"`{' '.join(cmd)}`: {len(runs)} run(s), {round(sum(runs) / 60)} min"
+                for cmd, runs in sorted(took.items(), key=lambda t: -sum(t[1]))]
+
+    def running(self, tab_id: str) -> bool:
+        """Whether a job of the tab's was running when last seen; one paused past its
+        prediction is not."""
+        with self._lock:
+            return any("end" not in job and job["overrun"] is None
+                       for job in self._jobs.get(tab_id, {}).values())
 
     def _end(self, tab_id: str, name: str, job: dict[str, Any], ended: str,
              exit_code: int | None = None, why: str | None = None, tail: str = "",
@@ -183,8 +263,11 @@ class Jobs:
             seconds = round((job["seen"] if ended == "gone" else time.time()) - job["started"])
             job["end"] = {"ended": ended, "exit_code": exit_code, "why": why, "tail": tail,
                           "printed": printed, "seconds": seconds}
+            if name in self._asks.get(tab_id, {}):
+                self._take_ask(tab_id, name)        # its defence, which nothing is left to hear
             self._save()
-        row = {"name": name, "cmd": job["cmd"], "expect": job["expect"], "basis": job["basis"],
+        row = {"name": name, "tab": tab_id, "brief": job["brief"],
+               "approved": job["approved"], "reruns": job["reruns"], "cmd": job["cmd"], "expect": job["expect"], "basis": job["basis"],
                "seconds": seconds, "defences": len(job["defences"]), "ended": ended,
                "exit_code": exit_code, "reasons": [d["reason"] for d in job["defences"]],
                "under": not job["defences"] and seconds < job["expect"] / 3,
@@ -213,8 +296,8 @@ class Jobs:
 
     # --- starting ----------------------------------------------------------------------
 
-    def start(self, tab_id: str, instance_id: str, name: str, cmd: list[str],
-              expect: int, basis: str, cwd: str = "/work") -> dict[str, Any]:
+    def _startable(self, tab_id: str, name: str, cmd: list[str], expect: int,
+                   basis: str) -> None:
         if not NAME.fullmatch(name):
             raise JobError(f"a job's name is letters, digits, '.', '_' and '-': {name!r}")
         if not cmd:
@@ -230,19 +313,31 @@ class Jobs:
                            f"{name!r}: start it once the machine is back")
         with self._lock:
             known = self._jobs.get(tab_id, {}).get(name)
+            asked = name in self._asks.get(tab_id, {})
+        if asked:
+            raise JobError(f"job {name!r} waits for a yes before it runs; `job_stop` withdraws "
+                           "it")
         if known is not None and self._state(tab_id, name, known)["state"] in ("running",
                                                                                "OVERRUN"):
             raise JobError(f"job {name!r} is still running; wait on it, or give this one "
                            "another name")
+
+    def start(self, tab_id: str, instance_id: str, name: str, cmd: list[str], expect: int,
+              basis: str, cwd: str = "/work", brief: dict[str, str] | None = None,
+              approved: dict[str, str] | None = None) -> dict[str, Any]:
+        """`brief` None: an `exec` given a prediction. `approved` is who said yes, and why."""
+        self._startable(tab_id, name, cmd, expect, basis)
         self.session.await_open(instance_id)
         if self.session.views.get(instance_id) is None:
             raise JobError(f"{instance_id}'s toolbelt container is not running, so there is "
                            f"nowhere to run {cmd[0]!r}")
         similar = self.similar(self._body(tab_id), cmd)
+        reruns = self._reruns(self._body(tab_id), cmd)
         proc, launcher = self.session.views.client(instance_id).start_job(cmd, cwd=cwd)
         now = time.time()
         job = {"instance": instance_id, "launcher": launcher, "proc": proc, "cmd": cmd,
                "cwd": cwd, "body": self._body(tab_id), "started": now, "expect": expect, "basis": basis,
+               "brief": brief, "approved": approved, "reruns": reruns,
                "until": now + expect, "overruns": 0, "overrun": None, "defences": [],
                "mark": {"cpu": 0.0, "printed": 0}, "seen": now}
         with self._lock:
@@ -250,8 +345,118 @@ class Jobs:
             self._jobs.setdefault(tab_id, {})[name] = job
             self._save()
         self.events.emit("job.started", tab=tab_id, instance=instance_id, name=name, cmd=cmd,
-                         expect=expect, basis=basis)
+                         expect=expect, basis=basis, brief=brief, reruns=reruns)
         return {"name": name, "state": "running", "expect": expect, "history": similar}
+
+    # --- the brief, and a yes ------------------------------------------------------------
+
+    def propose(self, tab_id: str, instance_id: str, name: str, cmd: list[str], expect: int,
+                basis: str, question: str, smallest: str, against: str,
+                cwd: str = "/work") -> dict[str, Any]:
+        """A tab's `job_start`: started on its brief, or put to whoever approves a long one."""
+        self._startable(tab_id, name, cmd, expect, basis)
+        brief = dict(zip(BRIEF, (question, smallest, against)))
+        empty = [f"`{part}`" for part, said in brief.items() if not said.strip()]
+        if empty:
+            raise JobError(f"a job is argued before it runs, and {', '.join(empty)} has no "
+                           "words: `question` is what it is to learn and the decision that "
+                           "changes, `smallest` why this is the cheapest test that answers it "
+                           "and the result you predict, `against` the case for a shorter run, a "
+                           "unit test, a trace of a run you have, or not running it again")
+        if not self._needs_yes(tab_id, expect):
+            return self.start(tab_id, instance_id, name, cmd, expect, basis, cwd, brief)
+        return {**self._ask(tab_id, name, cmd, cwd, expect, basis, brief),
+                "history": self.similar(self._body(tab_id), cmd)}
+
+    def _needs_yes(self, tab_id: str, seconds: float) -> bool:
+        tab = self.session.intent.tabs.get(tab_id)
+        if tab is not None and tab.machine and self.session.intent.hands_off(tab_id):
+            return False
+        return seconds > self.session.pace(tab_id).unapproved_job_minutes * 60
+
+    def _ask(self, tab_id: str, name: str, cmd: list[str], cwd: str, expect: int, basis: str,
+             brief: dict[str, str] | None,
+             defence: dict[str, Any] | None = None) -> dict[str, Any]:
+        now = time.time()
+        ask = {"id": f"{name}@{int(now * 1000)}", "name": name, "cmd": cmd, "cwd": cwd,
+               "expect": expect, "basis": basis, "brief": brief, "defence": defence,
+               "reruns": self._reruns(self._body(tab_id), cmd), "at": now, "permission": None}
+        with self._lock:
+            self._asks.setdefault(tab_id, {})[name] = ask
+            self._save_asks()
+        self.events.emit("job.asked", tab=tab_id, name=name, cmd=cmd, expect=expect,
+                         brief=brief, defence=defence)
+        tab = self.session.intent.tabs.get(tab_id)
+        who = "the machine tab" if tab is not None and tab.managed else "the user"
+        limit = self.session.pace(tab_id).unapproved_job_minutes
+        return {"name": name, "state": "awaiting approval",
+                "next": f"It would run past {limit} min, so it waits for {who}'s yes, and "
+                        + ("starts" if defence is None else "goes on")
+                        + " by itself on one. Go on with what does not need it, or end your "
+                          "turn: the answer comes to you as a message. A test that answers the "
+                          f"question within {limit} min needs no yes; `job_stop` withdraws this "
+                          "one."}
+
+    def asks(self) -> list[tuple[str, dict[str, Any]]]:
+        """Every job waiting for a yes, with its tab."""
+        with self._lock:
+            return [(tab, dict(ask)) for tab, named in self._asks.items()
+                    for ask in named.values()]
+
+    def asked_by(self, tab_id: str) -> list[str]:
+        """The names of the tab's jobs waiting for a yes."""
+        with self._lock:
+            return list(self._asks.get(tab_id, {}))
+
+    def put_to_user(self, tab_id: str, ask_id: str, permission: str) -> None:
+        """The permission that puts this ask to the user (`coordinator.py`)."""
+        with self._lock:
+            for ask in self._asks.get(tab_id, {}).values():
+                if ask["id"] == ask_id:
+                    ask["permission"] = permission
+            self._save_asks()
+
+    def _take_ask(self, tab_id: str, name: str) -> dict[str, Any] | None:
+        with self._lock:
+            ask = self._asks.get(tab_id, {}).pop(name, None)
+            if not self._asks.get(tab_id):
+                self._asks.pop(tab_id, None)
+            self._save_asks()
+        return ask
+
+    def _answered(self, tab_id: str, name: str, ask_id: str | None) -> dict[str, Any]:
+        """The ask, taken as it is answered. `ask_id` given: only that one, since a job
+        withdrawn and asked for again under its name is another question."""
+        with self._lock:
+            ask = self._asks.get(tab_id, {}).get(name)
+            if ask is None or ask_id not in (None, ask["id"]):
+                raise JobError(f"{tab_id} has no job {name!r} waiting for a yes: it was answered "
+                               "or withdrawn")
+            return self._take_ask(tab_id, name)
+
+    def approve(self, tab_id: str, name: str, by: str, reason: str,
+                ask_id: str | None = None) -> None:
+        """A yes: the job starts in the sandbox its tab has open now, or its defence stands."""
+        ask = self._answered(tab_id, name, ask_id)
+        approved = {"by": by, "reason": reason}
+        if (defence := ask["defence"]) is not None:
+            job = self._job(tab_id, name)
+            with self._lock:
+                job["approved"] = approved
+            self.defend(tab_id, name, **defence)
+        else:
+            sandbox = self.session.intent.sandbox_of(tab_id)
+            if sandbox is None:
+                raise JobError(f"{tab_id} has no sandbox open to run {name!r} in")
+            self.start(tab_id, sandbox, name, ask["cmd"], ask["expect"], ask["basis"],
+                       ask["cwd"], ask["brief"], approved)
+        self.events.emit("job.approved", tab=tab_id, name=name, **approved)
+
+    def refuse(self, tab_id: str, name: str, by: str, reason: str,
+               ask_id: str | None = None) -> None:
+        """A no: nothing runs, and one paused past its prediction stays paused."""
+        self._answered(tab_id, name, ask_id)
+        self.events.emit("job.refused", tab=tab_id, name=name, by=by, reason=reason)
 
     # --- a planned restart ---------------------------------------------------------------
 
@@ -287,6 +492,10 @@ class Jobs:
     def _job(self, tab_id: str, name: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(tab_id, {}).get(name)
+            asked = name in self._asks.get(tab_id, {})
+        if job is None and asked:
+            raise JobError(f"job {name!r} waits for a yes before it runs, and nothing of it "
+                           "runs yet: the answer comes to you as a message")
         if job is None:
             raise JobError(f"no job {name!r}; `jobs` lists yours")
         return job
@@ -504,7 +713,7 @@ class Jobs:
         # A tab gone from the intent with its jobs still here closed while the daemon was
         # down, between `Session._close` and `close`.
         with self._lock:
-            unclosed = self._jobs.keys() - set(list(self.session.intent.tabs))
+            unclosed = (self._jobs.keys() | self._asks.keys()) - set(list(self.session.intent.tabs))
         for tab_id in unclosed:
             try:
                 self.close(tab_id)
@@ -542,6 +751,9 @@ class Jobs:
                 self._unread.discard((tab_id, name))
             if kept:
                 self._jobs[successor] = kept
+            if (asks := self._asks.pop(tab_id, None)) is not None:
+                self._asks[successor] = asks
+                self._save_asks()
             self._save()
         if kept:
             self.events.emit("job.handed_on", tab=successor, closed=tab_id,
@@ -550,7 +762,7 @@ class Jobs:
 
     def handed_on_line(self, tab_id: str) -> str:
         """What the opening message of a tab that took work over says of the jobs that came
-        with it, as last seen; empty with none running."""
+        with it, as last seen, and of those still waiting for a yes; empty with neither."""
         with self._lock:
             running = {n: job for n, job in self._jobs.get(tab_id, {}).items()
                        if "end" not in job}
@@ -560,6 +772,9 @@ class Jobs:
                         f"running for {self._seconds(job)} s, with "
                         f"{max(round(job['until'] - time.time()), 0)} s of its prediction left")
                      for name, job in running.items()]
+            lines += [f"- {name!r} ({' '.join(ask['cmd'])}): waits for a yes, and "
+                      "starts by itself on one" for name, ask in
+                      self._asks.get(tab_id, {}).items() if ask["defence"] is None]
         if not lines:
             return ""
         return ("\n\nIts sandbox and its jobs are yours now, untouched by the hand-on. Do not "
@@ -572,6 +787,8 @@ class Jobs:
         said = []
         with self._lock:
             mine = self._jobs.pop(tab_id, {})
+            if self._asks.pop(tab_id, None) is not None:
+                self._save_asks()
             for name, job in mine.items():
                 if "end" not in job:
                     said.append({"name": name, "cmd": job["cmd"],
@@ -648,11 +865,20 @@ class Jobs:
             if not isinstance(expect_more, int) or expect_more <= 0:
                 raise JobError("a defence predicts again: `expect_more` seconds")
             confirmed = "confirmed" in reason.lower()
-            if not confirmed and any(_cause(d["reason"]) == _cause(reason)
+            if not confirmed and any(cause_words(d["reason"]) == cause_words(reason)
                                      for d in job["defences"]):
                 raise JobError("that cause was given before and the job ran past it again: "
                                "name a different cause, or say `confirmed` with evidence the "
                                "first is real")
+            if name in self._asks.get(tab_id, {}):
+                raise JobError(f"job {name!r} stays paused until its defence is answered")
+            # One predicted past the limit had its yes as it started.
+            if (job["approved"] is None and not self._needs_yes(tab_id, job["expect"])
+                    and self._needs_yes(tab_id, self._seconds(job) + expect_more)):
+                return self._ask(tab_id, name, job["cmd"], job["cwd"], job["expect"],
+                                 job["basis"], job["brief"],
+                                 {"reason": reason, "observed": observed,
+                                  "expect_more": expect_more})
             defence = {"reason": reason, "observed": observed, "expect_more": expect_more,
                        "at": time.time(), "reading": overrun["reading"]}
             client = self.session.views.client(job["instance"])
@@ -673,6 +899,10 @@ class Jobs:
     def stop(self, tab_id: str, name: str, reason: str) -> dict[str, Any]:
         if not reason.strip():
             raise JobError("a job is stopped with a reason")
+        ask = self._take_ask(tab_id, name)
+        if ask is not None and ask["defence"] is None:
+            self.events.emit("job.withdrawn", tab=tab_id, name=name, reason=reason)
+            return {"name": name, "state": "withdrawn"}
         job = self._job(tab_id, name)
         with self._lock:
             client = self.session.views.client(job["instance"])
@@ -711,7 +941,10 @@ class Jobs:
     def list(self, tab_id: str) -> list[dict[str, Any]]:
         with self._lock:
             mine = dict(self._jobs.get(tab_id, {}))
-        out = []
+            out = [{"name": name, "cmd": ask["cmd"], "cwd": ask["cwd"],
+                    "expect": ask["expect"], "state": "awaiting approval"}
+                   for name, ask in self._asks.get(tab_id, {}).items()
+                   if ask["defence"] is None]
         for name, job in mine.items():
             self._due(tab_id, name, job)
             state = self._state(tab_id, name, job)
@@ -727,14 +960,20 @@ class Jobs:
         with self._lock:
             mine = dict(self._jobs.get(tab_id, {}))
         return [{"name": name, "cmd": job["cmd"], "expect": job["expect"],
-                 "basis": job["basis"], "overruns": job["overruns"],
+                 "basis": job["basis"], "brief": job["brief"], "reruns": job["reruns"],
+                 "approved": job["approved"], "overruns": job["overruns"],
                  "paused": job["overrun"] is not None, "defences": job["defences"]}
                 for name, job in mine.items()]
 
     def exec(self, tab_id: str, instance_id: str, cmd: list[str], cwd: str, expect: int,
              basis: str) -> dict[str, Any]:
         """An `exec` given a prediction: run as a job, since a call that blocks cannot be
-        defended while it blocks, and waited on as `job_wait` would be."""
+        defended while it blocks, and waited on as `job_wait` would be. A long one is a
+        `job_start`, which carries a brief."""
+        if self._needs_yes(tab_id, expect):
+            limit = self.session.pace(tab_id).unapproved_job_minutes
+            raise JobError(f"predicted past {limit} min, it is argued before it runs: start it "
+                           "with `job_start` and its brief, or run a smaller test")
         name = f"exec-{int(time.time() * 1000)}"
         started = self.start(tab_id, instance_id, name, cmd, expect, basis, cwd)
         return {**self.wait(tab_id, name), "history": started["history"]}

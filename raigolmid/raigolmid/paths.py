@@ -113,10 +113,26 @@ class Paths:
         """Each tab's long jobs and the launcher that runs each (`jobs.py`)."""
         return self.state / "jobs.json"
 
+    @property
+    def job_asks(self) -> Path:
+        """Each tab's jobs waiting for a yes before they run (`jobs.py`)."""
+        return self.state / "job-asks.json"
+
+    @property
+    def session_times(self) -> Path:
+        """How long each body tab's session has worked, its grant and its request for more
+        (`sessiontime.py`)."""
+        return self.state / "session-times.json"
+
     def job_ledger(self, body: str) -> Path:
         """One row per job a body's tabs ran (`jobs.py`). Not in the body's directory, which
         may be its build context: a row written there would make the body outdated."""
         return self.state / "job-ledgers" / f"{body}.jsonl"
+
+    def session_ledger(self, body: str) -> Path:
+        """One row per session a body's tabs worked, and per lesson one that ran over left
+        (`sessiontime.py`). Out of the body's directory for `job_ledger`'s reason."""
+        return self.state / "session-ledgers" / f"{body}.jsonl"
 
     def principles_ledger(self, body: str) -> Path:
         """One row per commit a body's tabs declared against its principles, each work set

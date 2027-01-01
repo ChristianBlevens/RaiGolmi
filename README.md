@@ -410,6 +410,14 @@ takes, with nothing stale. It isn't a limit. When the project goes past it, the 
 checks: either the work really needs more now and the budget moves, or it has piled up
 leftovers and cleans them up.
 
+And it keeps to time. Each stretch of work gets an hour, which a project can change under `[pace]`
+in its `body.toml`. The tab is reminded as the hour passes, and when it runs out it has to ask for
+more: the machine tab answers if it manages that tab, and you do if it doesn't. A stretch that ran
+over has to write down what took so long and what to do differently, and every later tab on the
+project starts by reading that. Long test runs work the same way: before one expected to take more
+than five minutes starts, the tab has to say what it will learn from it and why nothing quicker
+would do, and get a yes.
+
 The janitor keeps an eye on the machine's resources too. When the whole disk grows by a couple
 of GB or runs low, or the machine runs short of memory, it works out what took it, telling build
 caches like Rust's `target/` (which only ever grow) apart from a project's other output. The

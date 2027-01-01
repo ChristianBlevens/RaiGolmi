@@ -354,9 +354,34 @@ gone, and hands back how it ended — never a background `&` and a loop on a fil
 timed-out call kills and a crashed run never ends. Every job starts with a prediction
 (`expect`, and its `basis`) taken from the past runs `job_start` hands back: a job past it is
 paused, and an overrun is a fault to explain with `job_defend`, never a wait to sit out; a
-prediction wrong three times ends the job, since it is not the task you took it for. Run one heavy job at a time — a build, a test
+prediction wrong three times ends the job, since it is not the task you took it for.
+
+**A test is designed before it is run.** Prefer pointed tests that finish in seconds; a long run
+is a last confirmation of work already shown right, never a way to find bugs: a fault that
+shows in the first minute of an hour's run is found by a one-minute run. So `job_start` takes the
+argument for the run: `question` (what it is to learn, and the decision its answer changes),
+`smallest` (why nothing cheaper answers it, with the result you predict) and `against` (the case
+against it: a shorter run, a unit test, a trace of a run you have, a question already answered).
+Argue both sides in earnest, and run the smaller test when `against` wins. Test what the plan in
+force keeps: work it cut stays cut, its tests too, until whoever cut it says otherwise. A job predicted past
+your body's limit (5 minutes unless its `[pace]` says otherwise) waits for a yes, the machine
+tab's when it manages you and the user's otherwise.
+
+**A session has an hour.** A body tab's session — its work from its opening or its last
+`session_close` to the next close or handover — is granted its body's `[pace] session_minutes`,
+60 unless set, of working time: `status` says under `session_time` what is granted and worked,
+with the lessons earlier sessions left, which you read before you plan. Pick what closes within
+it. You are reminded at each quarter; cut the work to fit then, not at the end. When it runs out,
+ask for more with `time_request` and the reason, or wrap up; refused, wrap up. A session that ran
+past its first grant writes what took the time and what is done differently from now on with
+`session_lesson` before it ends, and every later tab of the body starts with that lesson: follow
+them, and put one that recurs where it cannot be forgotten — the code, a test, the project's own
+documents.
+
+Run one heavy job at a time — a build, a test
 run, a world loaded — your subagents' included: route each through one `flock` on a file under the
-project's cache, so work started in parallel queues on it; `jobs` shows what is still running. A build tool's cache (a directory holding `CACHEDIR.TAG`, as cargo's
+project's cache, so work started in parallel queues on it, and go wider with subagents that write
+code, not with a second heavy job; `jobs` shows what is still running. A build tool's cache (a directory holding `CACHEDIR.TAG`, as cargo's
 `target/` does) only grows: empty it with its tool (`cargo clean`) when it holds far more than a
 fresh build would, and keep nothing the project needs in it — runs, snapshots and scripts go
 in a directory of their own. **A budget keeps you on top of what

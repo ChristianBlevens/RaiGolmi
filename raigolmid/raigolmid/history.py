@@ -129,6 +129,27 @@ SAYS: dict[str, Callable[[Event], str | None]] = {
     "job.handed_on": lambda e: (f"took over {e.data['closed']}'s jobs, still running: "
                                 + ", ".join(e.data["running"])
                                 if e.data["running"] else None),
+    "job.asked": lambda e: (f"asks to run its job {e.data['name']}, predicted to take "
+                            f"{e.data['expect']} s" if e.data["defence"] is None else
+                            f"asks for {e.data['defence']['expect_more']} s more for its job "
+                            f"{e.data['name']}"),
+    "job.approved": lambda e: (f"its job {e.data['name']} approved by {e.data['by']}"
+                               + (f": {e.data['reason']}" if e.data["reason"] else "")),
+    "job.refused": lambda e: (f"its job {e.data['name']} refused by {e.data['by']}: "
+                              f"{e.data['reason']}"),
+    "session.over": lambda e: (f"its session's {e.data['granted']} min are up; it asks for more "
+                               "or wraps up"),
+    "session.time_asked": lambda e: (f"asks for {e.data['minutes']} min more for its session: "
+                                     f"{e.data['reason']}"),
+    "session.time_answered": lambda e: (
+        f"{e.data['minutes']} min more for its session "
+        f"{'approved' if e.data['approved'] else 'refused'} by {e.data['by']}"
+        + (f": {e.data['reason']}" if e.data["reason"] else "")),
+    "session.lesson": lambda e: (f"its session ran over: {e.data['cause']} Next time: "
+                                 f"{e.data['change']}"),
+    "session.closed": lambda e: (f"closed a session after {e.data['worked']} min: "
+                                 f"{e.data['did']}"),
+    "session.unexplained": lambda e: f"{e.data['message']} The machine tab is told.",
     "tab.resumed": lambda e: (f"resumed by the machine tab after {e.data['paused_for'] // 60} "
                               "min" + ("" if e.data["how"] == "thawed"
                                        else ", on its conversation: the machine restarted")),
@@ -229,6 +250,11 @@ NOTICED: dict[str, Callable[[Event], str]] = {
     "job.pause_failed": lambda e: (f"Tab {e.tab}'s job {e.data['name']} ran past its "
                                    f"prediction and could not be paused: {e.data['error']}"),
     "job.watch_failed": lambda e: f"The job watch failed on an event: {e.data['error']}",
+    "session.unattended": lambda e: e.data["message"],
+    "coordinator.ask_failed": lambda e: (
+        f"Tab {e.tab} waits for your yes, and it cannot be put to you: your permissions "
+        f"document does not read: {e.data['error']}"),
+    "session.watch_failed": lambda e: f"The session-time watch failed: {e.data['error']}",
     "stalls.unstick_failed": lambda e: (f"The janitor tab was stuck and could not be "
                                         f"restarted: {e.data['error']}"),
     "claude_login.lost": lambda e: (

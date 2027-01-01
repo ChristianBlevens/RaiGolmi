@@ -18,7 +18,7 @@ decides without them. **A question is withdrawn when its asker's conversation en
 restart that does not resume it, or the tab closing — and outlives a restart or crash-reopen
 that resumes it, whose answer still belongs to that conversation. **A permission is withdrawn
 when its asker's agent stops**: the process that waited on it is gone, whatever conversation
-follows.
+follows. So is one whose action is settled another way (`withdraw_permission`).
 
 **The preferences judge answers first** (`judge.py`, which this meets only through events). A
 question is `judging` until the judge settles it from the user's preferences
@@ -240,13 +240,14 @@ class Questions:
 
     def ask_permission(self, tab: str, message: str, action: dict,
                        project: str | None) -> tuple[str, Always | None]:
-        """The item's id, and the *always* that answered it, if one did."""
+        """The item's id, and the *always* that answered it, if one did. Their document is read
+        first, so one that cannot be read leaves no item behind."""
+        text, _ = docwrite.read(self.paths.permissions)
+        answers = parse_permissions(text or "")
         item = Item(id=self._next(), kind="permission", message=message, tab=tab,
                     choices=PERMISSION_CHOICES, asked_at=time.time(), action=action,
                     project=project)
         self._add(item)
-        text, _ = docwrite.read(self.paths.permissions)
-        answers = parse_permissions(text or "")
         always = answers.get((action["do"], project)) or answers.get((action["do"], None))
         if always is not None:
             self._settle(item.id, "question.answered", deliver=always.answer, by="always")
@@ -255,6 +256,10 @@ class Questions:
     def answered_in_terminal(self, tab: str, prompt: str) -> None:
         """A prompt the user typed into this tab: it is the answer to whatever it asked."""
         self._withdraw(tab, "answered_in_terminal", answer=prompt, kinds=("question",))
+
+    def withdraw_permission(self, id: str, reason: str) -> None:
+        """One whose action was settled another way, or dropped by its asker."""
+        self._settle(id, "question.withdrawn", reason=reason)
 
     def tab_state(self, tab: str) -> str | None:
         """What the tab waits on: "permission" or "asking" while one is put to the user,

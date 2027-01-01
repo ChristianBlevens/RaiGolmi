@@ -83,12 +83,15 @@ SILENT_SECONDS = 30.0
 # tab would type into it — a direction, the janitor's word, a tab's message and the answer to
 # one, the user's words through a face, the keeper's note, which may say the machine is about to
 # restart. And its own job paused past its prediction or gone, which nothing moves until the tab
-# acts on it. Everything else needs a turn of its own and waits for
+# acts on it, the answer to one it asked to run or the time it asked for, and its session's time as it passes, which
+# a tab working its session in one turn would otherwise hear once it is over. Everything else needs a turn of its own and waits for
 # the tab to be idle, which a run tab working its session in one turn reaches only as it ends.
 DIRECTED = "coordinator.directed"
 KEEPER_NOTE = "coordinator.keeper_note"
 MIDTURN = frozenset({DIRECTED, "janitor.told", "message.sent", "message.answered",
-                     "face.asked", KEEPER_NOTE, "job.overrun", "job.gone"})
+                     "face.asked", KEEPER_NOTE, "job.overrun", "job.gone", "job.answered",
+                     "session.reminded", "session.over", "session.answered",
+                     "permission.settled", "permission.failed"})
 # The message that opens a tab taking over another's work (`coordinator.py`): it says to start
 # from `SESSION-START.md`, so it goes ahead of what was carried over from the closed tab.
 OPENING = frozenset({"coordinator.continued", "coordinator.restarted",
@@ -97,11 +100,13 @@ OPENING = frozenset({"coordinator.continued", "coordinator.restarted",
 PROBE = "probe"
 # What speaks of the closed tab's own conversation, ended by its handover: a nudge to continue a
 # turn of its own, and an ask to make its documents ready and end (its budget, its wrap-up, its
-# time, which the coordinator asks of the successor afresh where it holds of it too). Never
+# time, which the coordinator asks of the successor afresh where it holds of it too; its
+# session's time, which starts again with the successor). Never
 # carried to its successor, which starts fresh and would end at once.
 OWN_CONVERSATION = frozenset({"limits.continued", "remote_control.continued", "tab.unstuck",
                               "coordinator.restart_asked", "coordinator.wrap_up",
-                              "coordinator.time_up"})
+                              "coordinator.time_up", "session.reminded", "session.over",
+                              "session.answered"})
 
 
 def _died_with(message: "Message") -> bool:

@@ -37,7 +37,7 @@ from .agents import AgentError, Agents, AgentSpec, definition_protection
 from .anchors import DEFAULT_ANCHOR_IMAGE, Anchors
 from .catalog import Catalog
 from .closures import Closures
-from .definitions import Body, Catalogue, Face, SearchPaths, Toolbelt, discover
+from .definitions import Body, Catalogue, Face, Pace, SearchPaths, Toolbelt, discover
 from .doors import Door, DoorError
 from .events import EventLog
 from .faces import FaceError, Faces
@@ -45,6 +45,7 @@ from .facemounts import FaceMounts, FaceMountError
 from .instances import Instance, Instances, RebuildResult
 from .jobs import Jobs
 from .principles import Principles
+from .sessiontime import SessionTime
 from .library import run_id
 from .intent import (CLOSED, CUT, JANITOR, Intent, InstanceIntent, IntentStore, Run, StopRecord, TabIntent,
                      load_json)
@@ -137,6 +138,7 @@ class Session:
         self.views = Views(runtime, paths, epoch)
         self.jobs = Jobs(self, events)
         self.principles = Principles(self, events)
+        self.session_time = SessionTime(self, events)
         self.index = PackageIndex(paths.data / "nixpkgs-names.json")
         self.resolver = ToolbeltResolver(flakes=paths.state / "flakes")
         self.compose_cli = compose_cli or compose.ComposeCLI()
@@ -1188,6 +1190,12 @@ class Session:
         if owner is not None:
             raise SessionError(f"{instance_id} is {owner.tab_id}'s, which is paused for the "
                                "user; the machine tab resumes it")
+
+    def pace(self, tab_id: str) -> Pace:
+        """What a tab's work is held to in time: its body's `[pace]`, the defaults with none."""
+        tab = self.intent.tabs.get(tab_id)
+        body = self.catalogue.bodies.get(tab.body) if tab is not None and tab.body else None
+        return body.pace if body is not None else Pace()
 
     def context_budget(self, tab_id: str) -> int:
         """The context this tab keeps to now, and the one place that is decided; both numbers
@@ -2425,5 +2433,6 @@ class Session:
                 and c.running], restart=self.jobs.restart_cause())
             self.store.save(self.intent)
         self.jobs.stopping()
+        self.session_time.stopping()
         self.debouncer.cancel_all()
         self.queues.close_all()

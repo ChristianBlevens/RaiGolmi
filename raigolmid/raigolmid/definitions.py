@@ -12,7 +12,7 @@ import json
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -345,6 +345,30 @@ def _budget(raw: dict[str, Any], path: Path) -> Budget | None:
                      for k, v in table.items()})
 
 
+@dataclass(frozen=True, slots=True)
+class Pace:
+    """What a body's work is held to in time (`[pace]` in body.toml), in minutes: the time
+    each session of its tab is granted (`sessiontime.py`), and the longest a job may be predicted to take
+    and start on its brief alone (`jobs.py`)."""
+    session_minutes: int = 60
+    unapproved_job_minutes: int = 5
+
+
+def _pace(raw: dict[str, Any], path: Path) -> Pace:
+    table = raw.get("pace")
+    if table is None:
+        return Pace()
+    keys = {f.name for f in fields(Pace)}
+    if not isinstance(table, dict):
+        raise DefinitionError(f"{path}: 'pace' is a table: [pace] with {', '.join(sorted(keys))}")
+    _reject_unknown(table, keys, path, "[pace]")
+    for key, value in table.items():
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise DefinitionError(f"{path}: [pace] {key} = {value!r} is not a whole number of "
+                                  "minutes, 1 or more")
+    return Pace(**table)
+
+
 def _principles(raw: dict[str, Any], path: Path) -> str | None:
     """The doc a body's work is judged against (`[principles] doc`), relative to its project;
     checked to be inside it and a file once the project's root is known (`load_body`)."""
@@ -383,6 +407,7 @@ class Body:
     thumbnail: Path | None = None
     # None: its tab has set no budget yet.
     budget: Budget | None = None
+    pace: Pace = Pace()
     # None: its work is never asked to declare against principles (`principles.py`).
     principles: str | None = None
 
@@ -538,7 +563,7 @@ def load_body(directory: Path, private: tuple[Path, ...],
     raw = _load_toml(path)
     _reject_unknown(raw, {"id", "name", "image", "dockerfile", "target", "context",
                           "working_copy", "command", "ports", "runtime", "shell",
-                          "read_only", "environment", "develop", "budget", "principles",
+                          "read_only", "environment", "develop", "budget", "pace", "principles",
                           *ABOUT_KEYS},
                     path, "body.toml")
 
@@ -596,6 +621,7 @@ def load_body(directory: Path, private: tuple[Path, ...],
         environment=dict(environment),
         watch=tuple(watch),
         budget=_budget(raw, path),
+        pace=_pace(raw, path),
         principles=_principles(raw, path),
         **_about(raw, path),
     )

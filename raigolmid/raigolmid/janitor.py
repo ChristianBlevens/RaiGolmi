@@ -69,6 +69,7 @@ TAKEN = frozenset({
     "memory.oom_killed",          # a process killed for want of memory (`memory.py`)
     "memory.short",               # little of the machine's memory available
     "tab.over_budget",            # a conversation past the context budget (`contextwatch.py`)
+    "session.overran_again",      # a session over its time with lessons on record (`sessiontime.py`)
     "documents.maintenance",      # an owner's docs: no header, grown, over budget, stale, dead refs
     "documents.maintenance_failed",
 })

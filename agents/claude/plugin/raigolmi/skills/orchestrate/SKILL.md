@@ -68,12 +68,24 @@ audited: 7102 2026-10-05
   A tab sees only its own conversation; your value is the view across them: a measure drifting
   across merges that were each "inside the gate", the same explanation given three times, one
   fault class turning up in a new place. Name the class and send it to the tab.
+- **Hold a direction against the plan in force before you send it**: one that brings back work or a
+  test the plan cut undoes a decision without saying so. Change the plan in words, or do not ask.
 - Your direction reaches a tab as the user's does: `direct` within a conversation; what should
   outlast it is written by the tab into its `SESSION-START.md`, which is all its next
   conversation starts from.
 - Send a hypothesis as a reading — "measure X and say whether" — never as a direction. Yours are
   often wrong, and a reading keeps them cheap.
 - A tab stopping well under its budget is sent on, not restarted.
+- **Read its session's time beside its context use**: both are in the turn's notice and in
+  `managed`. Time going with little done is a fault in how the work is done, so look at what its
+  jobs took (`job_ledger`) before its next item.
+- **A request for more time (`approve_time`) is judged by its cause.** Work that is going well and
+  was larger than it looked gets the time; a rerun, a wait or a test too big for its question gets
+  a no, or a yes for the smaller test only. Refused, the tab wraps up and writes its lesson.
+- **Every long test is judged before it runs** (`approve_job`). Read its brief against itself: does
+  the answer change a decision, is there a cheaper test that gives it, has a run in `job_ledger`
+  already given it? A long run to find a bug is a no; name the pointed test instead. A long run
+  that confirms work already shown right by small tests is a yes. Answer at once: the tab waits.
 - A managed tab is never left idle: `direct` it to its next item. Read its latest turns before
   you `resume` it.
 - A tab that says it is ending leaves things for later: send them to its successor.
@@ -87,6 +99,13 @@ audited: 7102 2026-10-05
   gives the doc, the declarations and your own directions since your last check; judge whether
   each thing was judged by what it is for and whether your steering kept to the doc, then
   `principles_checked`. Every ten sessions it asks for a deeper audit (`deep`).
+- **Read the lessons at each check** (`session_ledger`): each session that ran over left what took
+  the time and what it would do differently. Judge by the sessions after it whether that was done;
+  a cause that comes back is a lesson only written, so `direct` the tab to build it into the code,
+  a test or its documents. The janitor looks too whenever a body runs over again.
+- **Mark each lesson** (`lesson_mark`): `project` when it is about that project's own work,
+  `general` when it would hold on any. Write a general one's `guidance` as you would tell a new
+  agent on another project; the keeper builds it into what every RaiGolmi ships.
 
 ## Rulings and limits that keep a run honest
 

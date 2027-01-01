@@ -11,6 +11,12 @@ carries `deliver`, which its channel holds until its turn ends (`channel.py`):
 - a question the judge referred from a managed tab (`question.referred`), which the machine
   tab answers with `answer_question`; the same for a tab handed over while asking, and, when a
   machine tab opens, everything it has not heard because it was not there to hear it;
+- a job a managed tab asks to run past its body's limit (`jobs.py`), with its brief, which the
+  machine tab answers with `approve_job`; any other tab's is put to the user as a permission
+  (`_offer_asks`), and it moves between the two as the tab is handed over and back;
+- a managed tab's request for more time for its session (`sessiontime.py`), answered with
+  `approve_time` and put to the user for any other tab in the same way; and one whose time is up
+  that neither asked nor closed;
 - the keeper's answer to a fault in RaiGolmi the machine tab filed with `report_fault`
   (`faults.py`), so it resumes the tabs it paused for it and, of a fix, accepts it or sends it
   back; before that, that the keeper took it and each note its session sends; and, once each,
@@ -76,16 +82,20 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import api, documents, history, limits, machinecopy
+from . import api, documents, history, limits, machinecopy, naming
 from .channel import DIRECTED, KEEPER_NOTE, Channels, HandedOn, Message
+from .docwrite import DocumentError
 from .events import Event, EventLog
 from .faults import (KEEPER, MACHINE, NOTES_SHOWN, SESSION_TURNS, Faults, answer_message, liveness_message,
                      note_message, taken_message, undone_message)
 from .intent import Run, TabIntent
+from .jobs import ask_line
 from .library import Library, run_id, save_from_tab
 from .localtime import clock
+from .permissions import JOB_START, MORE_TIME, job_message, time_message
 from .questions import PERMISSIONS_ABSENT, Questions, parse_permissions
 from .session import SessionError
+from .sessiontime import request_line
 from .transcript import context_tokens, latest_transcript, main_rows
 
 if TYPE_CHECKING:
@@ -187,6 +197,21 @@ def question_message(item: dict[str, Any], tab: TabIntent) -> str:
             f"{stop_line(tab)}")
 
 
+def job_asked_message(tab_id: str, body: str | None, ask: dict[str, Any]) -> str:
+    return (f"Tab {tab_id} ({body}), which you manage, asks to run a long job, "
+            f"{ask_line(ask)}\nJudge the test before it runs: is this the smallest one that "
+            "answers that question, does the answer change a decision, and has a run already "
+            f"answered it (`job_ledger`)? Answer with `approve_job` (`tab` {tab_id!r}, `job` "
+            f"{ask['name']!r}): a yes runs it at once, a no says the smaller test to run.")
+
+
+def time_asked_message(tab_id: str, body: str | None, ask: dict[str, Any]) -> str:
+    return (f"Tab {tab_id} ({body}), which you manage, {request_line(ask)}\nIs the work it still "
+            "has worth that time, and is the cause one more time fixes? Answer with "
+            f"`approve_time` (`tab` {tab_id!r}): a yes adds it, a no has the tab wrap up and "
+            "write what it learned.")
+
+
 def hold_message(stop_when: str | None, situation: str) -> str:
     stop = f" at {stop_when!r}" if stop_when else ""
     return (f"From the machine tab: you are held for the user{stop}. The situation, as the "
@@ -196,13 +221,19 @@ def hold_message(stop_when: str | None, situation: str) -> str:
             "message. Do nothing more of the work until it comes.")
 
 
-def restart_message(tab: str, continues: str, opened: str, jobs: str) -> str:
+def restart_message(tab: str, continues: str, opened: str, came_with: str) -> str:
     """What the user would type to start a session: the work's direction is in the document.
-    `jobs` is `Jobs.handed_on_line`."""
+    `came_with` is `_came_with`."""
     return (f"You are tab {tab}, taking over tab {continues}'s work in a fresh conversation, "
             f"{opened}. Read /work/{documents.SESSION_START} and continue the work from it. "
             f"~/{documents.THOUGHTS} is this conversation's own record; {continues}'s is "
-            f"archived with its conversation.{jobs}")
+            f"archived with its conversation.{came_with}")
+
+
+def _came_with(session: "Session", tab_id: str) -> str:
+    """What a tab taking work over starts with beside the document: the jobs still running, its
+    session's time and its body's lessons."""
+    return session.jobs.handed_on_line(tab_id) + session.session_time.opening_line(tab_id)
 
 
 def handed_on_line(handed: HandedOn, successor: str) -> str:
@@ -234,8 +265,13 @@ TIME_UP = "coordinator.time_up"
 RESTART_ASKED = "coordinator.restart_asked"
 REPORT_ASKED = "coordinator.report_asked"
 IDLE_WOKEN = "coordinator.idle_woken"
+JOB_ASKED = "coordinator.job_asked"
+TIME_ASKED = "coordinator.time_asked"
 # A managed tab's turn end, to the machine tab.
 TURN_ENDED = "coordinator.idle"
+
+
+ASKED_SAID = {JOB_ASKED: job_asked_message, TIME_ASKED: time_asked_message}
 
 
 def on_its_way(channels: Channels, questions: Questions, tab_id: str) -> list[str]:
@@ -249,6 +285,9 @@ def on_its_way(channels: Channels, questions: Questions, tab_id: str) -> list[st
             for c in dict.fromkeys(causes)]
     if (asked := questions.tab_state(tab_id)) is not None:
         said.append(f"its question or permission ({asked})")
+    said += [f"a yes to its job {name!r}" for name in channels.session.jobs.asked_by(tab_id)]
+    said += ["an answer to its request for more time"
+             for tab, _ in channels.session.session_time.requests() if tab == tab_id]
     said += [f"a reply to its message {m['id']} to {m['to']}"
              for m in channels.messages.items()
              if m["state"] == "open" and m["sender"] == tab_id]
@@ -272,12 +311,15 @@ def _documents_ready() -> str:
         "rule this conversation showed the work needs, added there.\n")
 
 
-def wrap_up_message() -> str:
+def wrap_up_message(owes_lesson: bool) -> str:
     return (
         "From the machine tab, which manages this tab for the user: once this turn ends your "
         "work is handed to a new tab, a fresh conversation that starts from "
         f"{documents.SESSION_START} alone. Make your documents ready for it now:\n"
         + _documents_ready()
+        + ("6. This session ran past the time first granted: `session_lesson`, with what took "
+           "the time and what is done differently next. It is not handed on without it.\n"
+           if owes_lesson else "")
         + f"Then end your turn saying the next conversation can continue from "
           f"{documents.SESSION_START}.")
 
@@ -429,6 +471,8 @@ class Coordinator:
         self._started = time.time()
         channels.restate_at_push(TURN_ENDED, self._restated)
         channels.restate_at_push(RESTART_ASKED, self._restart_restated)
+        channels.restate_at_push(JOB_ASKED, self._ask_restated)
+        channels.restate_at_push(TIME_ASKED, self._ask_restated)
 
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set():
@@ -477,6 +521,13 @@ class Coordinator:
         if event.type == "machine.restarting" and event.data["running"]:
             self._to_machine("upgrade", KEEPER_NOTE, restart_waits_message(event.data),
                              why="upgrade")
+            return
+        if event.type == "session.unexplained":
+            self._to_machine(event.tab, "coordinator.session_over", (
+                f"From the daemon: {event.data['message']} That is a sign something is wrong: a "
+                "long wait, a repeated run, a test too big for its question. Read its latest "
+                "turns (`managed_tab`) and `direct` it: to wrap up, or to ask for the time with "
+                "`time_request`."), why="session")
             return
         if event.type == "machine.upgrade_undone":
             self._tell_undone()
@@ -606,6 +657,12 @@ class Coordinator:
                     for m in self.channels.messages.items()
                     if m["state"] == "open" and m["to"] == machine.tab_id
                     and now - m["sent_at"] >= IDLE_SECONDS]
+        waiting += [f"Tab {tab} asks to run its job {ask['name']!r}; answer it with "
+                    "`approve_job`." for tab, ask in self.session.jobs.asks()
+                    if tab in ids and now - ask["at"] >= IDLE_SECONDS]
+        waiting += [f"Tab {tab} asks for {ask['minutes']} min more; answer it with "
+                    "`approve_time`." for tab, ask in self.session.session_time.requests()
+                    if tab in ids and now - ask["at"] >= IDLE_SECONDS]
         resumed = {limits.LIMIT, *limits.TRANSIENT}
         run_idle = (
             now - self._quiet_since >= self._wait
@@ -680,6 +737,7 @@ class Coordinator:
         keeper gone or back said."""
         self._wake_if_idle(now)
         self._tell_liveness(now)
+        self._offer_asks()
         for tab in list(self.session.intent.tabs.values()):
             if not tab.managed or tab.status == "paused" or not self._time_up(tab, now):
                 continue
@@ -689,6 +747,65 @@ class Coordinator:
                 self.session.hand_over(tab.tab_id, "asked")
                 self.events.emit(TIME_UP, tab=tab.tab_id, deliver={
                     "content": time_up_message(tab.until), "meta": {"from": "daemon"}})
+
+    def _asks(self) -> list[tuple[str, str, dict[str, Any]]]:
+        """What tabs wait for a yes to, each with its event to the machine tab: long jobs, and
+        more time."""
+        return ([(JOB_ASKED, tab, ask) for tab, ask in self.session.jobs.asks()]
+                + [(TIME_ASKED, tab, ask)
+                   for tab, ask in self.session.session_time.requests()])
+
+    def _offer_asks(self) -> None:
+        """Each of `_asks` put to whoever gives it now: the machine tab, once, for a
+        tab it manages, and the user otherwise, by a permission raised again when the last was
+        withdrawn with its agent. A permission whose ask is gone, or is the machine tab's now,
+        is withdrawn."""
+        intent = self.session.intent
+        machine = intent.machine_tab()
+        users = set()
+        for asked, tab_id, ask in self._asks():
+            tab = intent.tabs.get(tab_id)
+            if tab is None or tab.status != "running":
+                continue
+            if tab.managed:
+                if machine is not None and (machine.tab_id, ask["id"]) not in self._handed:
+                    self._handed.add((machine.tab_id, ask["id"]))
+                    self._to_machine(tab_id, asked, ASKED_SAID[asked](tab_id, tab.body, ask),
+                                     why="ask", ask=ask["id"])
+                continue
+            users.add(ask["id"])
+            put = self.questions.items().get(ask["permission"])
+            if put is None or put["state"] == "withdrawn":
+                if asked == JOB_ASKED:
+                    holder, said = self.session.jobs, job_message(ask_line(ask))
+                    action = {"do": JOB_START, "job": ask["name"], "ask": ask["id"]}
+                else:
+                    holder, said = self.session.session_time, time_message(request_line(ask))
+                    action = {"do": MORE_TIME, "minutes": ask["minutes"], "ask": ask["id"]}
+                try:
+                    permission, _ = self.questions.ask_permission(
+                        tab_id, said, action, project=tab.body or naming.WORK)
+                except DocumentError as exc:
+                    # Said once, and put to them once their document reads again.
+                    if ("user", ask["id"]) not in self._handed:
+                        self._handed.add(("user", ask["id"]))
+                        self.events.emit("coordinator.ask_failed", tab=tab_id, error=str(exc))
+                    continue
+                holder.put_to_user(tab_id, ask["id"], permission)
+        for item in self.questions.pending():
+            if (item["kind"] == "permission" and item["action"]["do"] in (JOB_START, MORE_TIME)
+                    and item["action"]["ask"] not in users
+                    and (tab := intent.tabs.get(item["tab"])) is not None
+                    and tab.status == "running"):
+                self.questions.withdraw_permission(item["id"], "answered_elsewhere")
+
+    def _ask_restated(self, tab_id: str, message: Message) -> str | None:
+        """The ask as it stands when pushed: None once answered, withdrawn, or the user's."""
+        for asked, asker, ask in self._asks():
+            tab = self.session.intent.tabs.get(asker)
+            if ask["id"] == message.meta["ask"] and tab is not None and tab.managed:
+                return ASKED_SAID[asked](asker, tab.body, ask)
+        return None
 
     @staticmethod
     def _time_up(tab: TabIntent, now: float) -> bool:
@@ -741,6 +858,7 @@ class Coordinator:
         home = self.session.agents.home(tab.tab_id)
         last = transcript_tail(home, 1) if tab.managed else []
         tokens = context_tokens(home) if tab.managed else None
+        timed = self.session.session_time.line(tab.tab_id)
         try:
             successor = self.session.succeed_tab(tab.tab_id, by="self")
         except Exception as exc:  # noqa: BLE001 — said, and this thread must not end
@@ -753,6 +871,8 @@ class Coordinator:
             for message in handed.carried:
                 if message.cause == "coordinator.question":
                     self._handed.add((successor.tab_id, message.meta["question"]))
+                elif message.cause in ASKED_SAID:
+                    self._handed.add((successor.tab_id, message.meta["ask"]))
                 elif message.cause == REPORT_ASKED:
                     run = self.session.intent.run
                     self._handed.add((successor.tab_id, f"run@{run.started}"))
@@ -767,7 +887,7 @@ class Coordinator:
             opened += "; the machine tab manages this work for the user"
         self.events.emit("coordinator.continued", tab=successor.tab_id, deliver={
             "content": restart_message(successor.tab_id, tab.tab_id, opened,
-                                       self.session.jobs.handed_on_line(successor.tab_id)),
+                                       _came_with(self.session, successor.tab_id)),
             "meta": {"from": "daemon"}})
         if tab.managed:
             used = (f" at {tokens // 1000}k of the "
@@ -780,7 +900,7 @@ class Coordinator:
                 f"Tab {tab.tab_id} ({tab.body}) ended its own conversation; "
                 f"{successor.tab_id} takes over its work from its SESSION-START.md, and you "
                 "manage it now." + crashed_line(successor)
-                + handed_on_line(handed, successor.tab_id) + report),
+                + handed_on_line(handed, successor.tab_id) + " " + timed + report),
                 why="continued")
 
     def _machine_idle(self, tab_id: str, handover: str | None, error: str | None) -> None:
@@ -882,6 +1002,7 @@ class Coordinator:
         budget = self.session.context_budget(tab_id)
         return (f"Tab {tab_id} ({body}), which you manage, {ended}. "
                 f"{_context_line(context_tokens(self.session.agents.home(tab_id)), budget)} "
+                f"{self.session.session_time.line(tab_id)} "
                 "`managed_tab` shows its thought doc and latest turns."
                 f"{stop_line(self.session.intent.tabs[tab_id])}")
 
@@ -974,6 +1095,7 @@ def methods(session: "Session", questions: Questions, channels: Channels,
                                "your turn; their answer is your next message")
         if tab.handover in (RESTART_ON_IDLE, "ready"):
             raise SessionError("the machine tab is handing you on already; end your turn")
+        session.session_time.require_lesson(caller)
         filed: dict[str, Any] = {}
         if tab.machine and running(session):
             filed = session.checkpoint_run(caller, report or "", record(), time.time())
@@ -1014,6 +1136,19 @@ def methods(session: "Session", questions: Questions, channels: Channels,
         return {"feature": feature["id"], "keeper": "unreachable", "next": (
             f"Filed, but no keeper is reachable ({when}): tell the owner. A keeper that comes "
             "back takes it, and you are told its answer.")}
+
+    def lesson_mark(body: str, lesson: str, scope: str, guidance: str = "") -> dict[str, Any]:
+        """A general lesson is asked of the keeper as the guidance it should become, so it
+        reaches every project and not only the one that learned it."""
+        learned = session.session_time.mark(body, lesson, scope, guidance)
+        if scope != "general":
+            return {"lesson": lesson, "scope": scope}
+        return {"lesson": lesson, "scope": scope, **request_feature(
+            f"Guidance from a lesson: {guidance.splitlines()[0][:100]}",
+            f"A lesson marked general. Write this into what every RaiGolmi ships — the primer, a "
+            f"skill, the guide, or a check of the daemon's — as guidance, naming no project, and "
+            f"cite the lesson in the commit:\n\n{guidance}\n\nThe lesson, {lesson}: "
+            f"{learned['cause']} Instead: {learned['change']}")}
 
     def keeper(id: str | None = None, notes: int = NOTES_SHOWN, session_id: str | None = None,
                turns: int = SESSION_TURNS, before: int | None = None) -> dict[str, Any]:
@@ -1058,11 +1193,13 @@ def methods(session: "Session", questions: Questions, channels: Channels,
 
     return {name: only_machine(verb) for name, verb in (
         *((n, getattr(verbs, n)) for n in ("manage", "managed", "managed_tab", "direct",
-                                           "answer_question", "restart_fresh", "hold",
+                                           "answer_question", "approve_job", "approve_time",
+                                           "restart_fresh", "hold",
                                            "pause", "resume")),
         ("report_run", report_run),
         ("report_fault", report_fault),
         ("request_feature", request_feature),
+        ("lesson_mark", lesson_mark),
         ("keeper", keeper),
         ("keeper_accept", keeper_accept),
         ("keeper_send_back", keeper_send_back),
@@ -1072,6 +1209,8 @@ def methods(session: "Session", questions: Questions, channels: Channels,
         ("export_machine", lambda: export_machine(session)),
         # What the tabs it manages declared against their principles (`principles.py`).
         ("principles", lambda body, rows=60: session.principles.ledger(body, rows)),
+        ("job_ledger", session.jobs.ledger),
+        ("session_ledger", session.session_time.ledger),
         ("principles_checked", lambda body, tabs, drift, direction="", deep=False:
             session.principles.checked(body, tabs, drift, direction, deep)))
     } | {"document_save": document_save, "end_conversation": end_conversation}
@@ -1092,12 +1231,14 @@ def running(session: "Session") -> bool:
 
 def hand_on(session: "Session", channels: Channels, tab: str) -> dict[str, Any]:
     """A new tab takes over `tab`'s work from its `SESSION-START.md`, and `tab` is closed."""
+    if session.intent.tabs[tab].status == "running":    # a crashed one can write no lesson
+        session.session_time.require_lesson(tab)
     successor = session.succeed_tab(tab, by="machine")
     handed = channels.handed_on(successor.tab_id)
     session.events.emit("coordinator.restarted", tab=successor.tab_id, deliver={
         "content": restart_message(successor.tab_id, tab, "opened by the machine tab, which "
                                    "manages this work for the user",
-                                   session.jobs.handed_on_line(successor.tab_id)),
+                                   _came_with(session, successor.tab_id)),
         "meta": {"from": "machine"}})
     return {"tab": successor.tab_id, "continues": tab, "status": "started",
             "next": f"{successor.tab_id} takes over {tab}'s work, which is closed and "
@@ -1146,8 +1287,8 @@ class Verbs:
                         "last tab is given back you are asked for the user's report."}
 
     def managed(self) -> list[dict[str, Any]]:
-        """Each managed tab: its state, its questions waiting on the machine tab, and its
-        context use."""
+        """Each managed tab: its state, its questions and jobs waiting on the machine tab, its
+        context use and how long its session has worked."""
         status = api.with_tab_states(self.session.status(), self.questions, self.channels)
         pending = self.questions.pending()
         out = []
@@ -1165,6 +1306,9 @@ class Verbs:
                 "held": intent.held,
                 "context_tokens": context_tokens(self.session.agents.home(tab)),
                 "budget_tokens": self.session.context_budget(tab),
+                "session_time": self.session.session_time.view(tab),
+                "jobs_waiting": [ask for asker, ask in self.session.jobs.asks()
+                                 if asker == tab],
                 "questions": [{"id": i["id"], "message": i["message"],
                                "choices": list(i["choices"])}
                               for i in pending if i["tab"] == tab and i["kind"] == "question"],
@@ -1220,6 +1364,50 @@ class Verbs:
         return {"question": id, "status": "answered",
                 "next": "The user sees this answer in the history and may overturn it."}
 
+    def approve_job(self, tab: str, job: str, approve: bool, reason: str) -> dict[str, Any]:
+        """The machine tab's answer to a job a managed tab asked to run (`Jobs.propose`), told
+        to the tab with its reason. One asked by a tab that has handed on is its successor's."""
+        tab = self._successor(tab)
+        self._unheld(tab)
+        if not reason.strip():
+            raise SessionError("a job is answered with a reason: of a yes, what its result "
+                               "decides; of a no, the smaller test to run")
+        jobs = self.session.jobs
+        if job not in jobs.asked_by(tab):
+            raise SessionError(f"{tab} has no job {job!r} waiting for a yes: it was answered or "
+                               "withdrawn")
+        try:
+            if approve:
+                jobs.approve(tab, job, "the machine tab", reason)
+                said = f"is approved and runs; `job_wait` waits on it. Why: {reason}"
+            else:
+                jobs.refuse(tab, job, "the machine tab", reason)
+                said = (f"is refused: {reason}\nRun a smaller test that answers its question. "
+                        "One already paused past its prediction stays paused until you "
+                        "`job_stop` it or defend it anew.")
+        except Exception as exc:
+            self._answer_job(tab, job, f"was approved, and could not run: {exc}. Ask again once "
+                                       "that is put right.")
+            raise
+        self._answer_job(tab, job, said)
+        return {"tab": tab, "job": job, "status": "running" if approve else "refused"}
+
+    def approve_time(self, tab: str, approve: bool, reason: str) -> dict[str, Any]:
+        """The machine tab's answer to a managed tab's request for more time
+        (`SessionTime.request`), told to the tab with its reason."""
+        self._unheld(tab)
+        if not reason.strip():
+            raise SessionError("a request for time is answered with a reason")
+        said = self.session.session_time.answer(tab, approve, "the machine tab", reason)
+        self.events.emit("session.answered", tab=tab, deliver={
+            "content": f"{DIRECTION}Your request for more time {said} Why: {reason}",
+            "meta": {"from": "machine"}})
+        return {"tab": tab, "status": "approved" if approve else "refused"}
+
+    def _answer_job(self, tab: str, job: str, said: str) -> None:
+        self.events.emit("job.answered", tab=tab, name=job, deliver={
+            "content": f"{DIRECTION}Your job {job!r} {said}", "meta": {"from": "machine"}})
+
     def restart_fresh(self, tab: str, documents_ready: bool = False) -> dict[str, Any]:
         """The tab's handover: first its wrap-up pushed, then, once that turn has ended, a new
         tab that takes the work over in a fresh conversation from its `SESSION-START.md`.
@@ -1250,7 +1438,8 @@ class Verbs:
             if agent.handover is None:
                 self.session.hand_over(tab, "asked")
                 self.events.emit(WRAP_UP, tab=tab, deliver={
-                    "content": wrap_up_message(), "meta": {"from": "machine"}})
+                    "content": wrap_up_message(self.session.session_time.owes_lesson(tab)),
+                    "meta": {"from": "machine"}})
             return {"tab": tab, "status": "wrapping_up",
                     "next": "It is making its documents ready for its next conversation; you "
                             "are told when that turn ends, and `restart_fresh` then restarts "

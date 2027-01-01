@@ -141,7 +141,7 @@ def test_a_job_ends_with_a_tab_closed_with_no_successor(h):
 def test_a_job_defended_or_ended_withdraws_its_waiting_overrun_notice(h):
     channels = Channels(h.session, h.events)
     tab, instance = h.tab("myapi"), _instance(h)
-    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 300, "a guess")
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 600, "a guess")
     _past_due(h, tab, "build")
     h.session.jobs.tick()
 
@@ -202,7 +202,7 @@ def test_a_job_past_its_prediction_is_paused_until_a_cause_is_given(h):
     tab, instance = h.tab("myapi"), _instance(h)
     with pytest.raises(JobError, match="expect"):
         h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 0, "a guess")
-    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 300, "last runs 3-6 min")
+    h.session.jobs.start(tab, instance, "build", ["cargo", "build"], 600, "last runs 8-12 min")
     h.launchers.print_job(instance, 1, "Compiling bevy\n")
     h.launchers.jobs[h.launchers.launcher(instance)][1]["cpu"] = 290.0
     _past_due(h, tab, "build")

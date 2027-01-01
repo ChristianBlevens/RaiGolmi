@@ -335,7 +335,11 @@ def check_message(bodies: list[str]) -> str:
             f"last principles check, with declarations to read for {', '.join(bodies)}. For "
             "each, call `principles` for its doc and what its tabs declared and you directed "
             "since the last check; read them against the doc — was each thing judged by what it "
-            "was for, and did your own directions keep to it? Then call `principles_checked` "
+            "was for, and did your own directions keep to it? `job_ledger` gives the tests they "
+            "ran: which answered their question, and which only ran again; and "
+            "`session_ledger` the lessons of sessions that ran over: did the work after each one "
+            "act on it? Mark each new lesson with "
+            "`lesson_mark`. Then call `principles_checked` "
             "with the body, the tabs and sessions read, `drift` (\"none\" or what drifted) and "
             "the `direction` you sent to correct it.")
 

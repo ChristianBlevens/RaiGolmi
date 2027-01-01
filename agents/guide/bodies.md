@@ -69,6 +69,17 @@ memory = "3G"
 cpu = "50%"         # only when another project runs beside it
 ```
 
+`[pace]` is what the project's work is held to in time, in whole minutes: `session_minutes`, the
+working time each session of its tab is granted before it must ask for more (60 unless set), and
+`unapproved_job_minutes`, the longest a job may be predicted to take and start without a yes (5
+unless set). Raise one only for a project whose regular work cannot be cut smaller.
+
+```toml
+[pace]
+session_minutes = 60
+unapproved_job_minutes = 5
+```
+
 `[principles]` names the doc the project's work is judged against, a file in the project. When
 it is set, each commit's tab is asked at its turn's end to declare it: what it was for, what it
 was judged by, whether that holds; and any work set aside or reverted, with why. A project

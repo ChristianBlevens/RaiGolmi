@@ -233,7 +233,8 @@ def build_server(client: ApiClient):
                              "longer than a few minutes — a build, a test suite, a long run — "
                              "is a job (`job_start`), never a background `&` here. Given "
                              "`expect` (seconds you predict) and `basis` (why), it runs as a "
-                             "job held to that prediction and returns as `job_wait` does.")
+                             "job held to that prediction and returns as `job_wait` does; one "
+                             "predicted past your body's limit is a `job_start`, with a brief.")
     def exec(cmd: list[str], cwd: str = "/work", timeout: float = 300.0,
              expect: int | None = None, basis: str = "") -> dict[str, Any]:
         return client.call("exec", cmd=cmd, cwd=cwd, timeout=timeout, expect=expect,
@@ -248,11 +249,19 @@ def build_server(client: ApiClient):
                              "seconds you predict it takes and `basis` one line on why — "
                              "returned are your body's last runs of the same command, to "
                              "predict the next from. When `expect` runs out the job is "
-                             "paused until you defend it (`job_defend`) or stop it.")
-    def job_start(name: str, cmd: list[str], expect: int, basis: str,
-                  cwd: str = "/work") -> dict[str, Any]:
+                             "paused until you defend it (`job_defend`) or stop it. A job is "
+                             "argued before it runs: `question` is what it is meant to learn and "
+                             "the decision the answer changes; `smallest` why this is the "
+                             "cheapest test that answers it, with the result you predict; "
+                             "`against` the case against it — a shorter run, a unit test, a "
+                             "trace of a run you have, a question already answered. Past your "
+                             "body's limit (`[pace] unapproved_job_minutes`, 5 unless set) it "
+                             "waits for a yes, from the machine tab when it manages you and the "
+                             "user otherwise, and starts by itself on one.")
+    def job_start(name: str, cmd: list[str], expect: int, basis: str, question: str,
+                  smallest: str, against: str, cwd: str = "/work") -> dict[str, Any]:
         return client.call("job_start", name=name, cmd=cmd, expect=expect, basis=basis,
-                           cwd=cwd)
+                           question=question, smallest=smallest, against=against, cwd=cwd)
 
     @tool(server, description="Wait on a job: returns when it exits (with its exit code), when it "
                              "is gone (its toolbelt container was recreated or the machine "
@@ -268,7 +277,7 @@ def build_server(client: ApiClient):
 
     @tool(server, description="Your jobs: each one's command, how long since it started, its "
                              "prediction and defences, and whether it is running, OVERRUN, "
-                             "exited (with its code) or gone.")
+                             "exited (with its code), gone, or awaiting approval.")
     def jobs() -> list[dict[str, Any]]:
         return client.call("jobs")
 
@@ -278,15 +287,83 @@ def build_server(client: ApiClient):
                              "real. `observed` is evidence it is progressing (what it is "
                              "working on now, output since you last looked), set beside the "
                              "daemon's own reading of its CPU and output. `expect_more` is "
-                             "the new prediction in seconds.")
+                             "the new prediction in seconds; one that takes a job started as a "
+                             "short one past your body's limit waits for a yes, as a long "
+                             "`job_start` does.")
     def job_defend(name: str, reason: str, observed: str,
                    expect_more: int) -> dict[str, Any]:
         return client.call("job_defend", name=name, reason=reason, observed=observed,
                            expect_more=expect_more)
 
-    @tool(server, description="End a job, saying why; its process group is sent SIGTERM.")
+    @tool(server, description="End a job, saying why; its process group is sent SIGTERM. One "
+                             "still waiting for a yes is withdrawn.")
     def job_stop(name: str, reason: str) -> dict[str, Any]:
         return client.call("job_stop", name=name, reason=reason)
+
+    @tool(server, description="Ask for more time for this session (`status`'s `session_time` "
+                             "has what is granted and worked): `minutes` more, and `reason`, why "
+                             "the time granted is not enough — a cause, never one given before. "
+                             "The machine tab answers it when it manages you, the user "
+                             "otherwise, and the answer comes as a message. Refused, you wrap "
+                             "up.")
+    def time_request(minutes: int, reason: Words) -> dict[str, Any]:
+        return client.call("time_request", minutes=minutes, reason=reason)
+
+    @tool(server, description="What this session learned from running past its first grant, "
+                             "required before it closes or its work is handed on: `cause`, what "
+                             "took the time (a test too big for its question, a rerun, a wait), "
+                             "and `change`, what is done differently from now on. Every later "
+                             "tab of your body starts with it.")
+    def session_lesson(cause: Words, change: Words) -> dict[str, Any]:
+        return client.call("session_lesson", cause=cause, change=change)
+
+    @tool(server, description="Close this session and start the next in the same conversation: "
+                             "what it set out to do is finished and committed, and `did` says "
+                             "what, in a line the user and the machine tab read. Its time starts "
+                             "again. `end_conversation` closes one too, with a fresh "
+                             "conversation after it.")
+    def session_close(did: str) -> dict[str, Any]:
+        return client.call("session_close", did=did)
+
+    @tool(server, description="Machine tab only: answer a job a tab you manage asks to run past "
+                             "its body's limit. `approve` true starts it, or continues it when "
+                             "it is paused past its prediction; false refuses it. `reason` goes "
+                             "to the tab either way: of a refusal, the smaller test that answers "
+                             "its question.")
+    def approve_job(tab: str, job: str, approve: bool, reason: Words) -> dict[str, Any]:
+        return client.call("approve_job", tab=tab, job=job, approve=approve, reason=reason)
+
+    @tool(server, description="Machine tab only: answer a tab you manage that asks for more "
+                             "time for its session. `approve` true adds the minutes it asked "
+                             "for; false has it wrap up, its lesson written. `reason` goes to "
+                             "the tab either way.")
+    def approve_time(tab: str, approve: bool, reason: Words) -> dict[str, Any]:
+        return client.call("approve_time", tab=tab, approve=approve, reason=reason)
+
+    @tool(server, description="Machine tab only: a body's last `rows` sessions, each with the "
+                             "time it was granted and worked and what it finished, and the "
+                             "lessons those that ran over left, in order: what followed a lesson "
+                             "says whether it was acted on.")
+    def session_ledger(body: str, rows: Count = 60) -> dict[str, Any]:
+        return client.call("session_ledger", body=body, rows=rows)
+
+    @tool(server, description="Machine tab only: mark a lesson from `session_ledger`, by its "
+                             "`id`: `scope` \"project\" when it is about that project's own "
+                             "work, \"general\" when it would hold on any. A general one carries "
+                             "`guidance`, what every agent is to be told, in words that name no "
+                             "project; it is filed for the keeper to build into what every "
+                             "RaiGolmi ships.")
+    def lesson_mark(body: str, lesson: str, scope: Literal["project", "general"],
+                    guidance: str = "") -> dict[str, Any]:
+        return client.call("lesson_mark", body=body, lesson=lesson, scope=scope,
+                           guidance=guidance)
+
+    @tool(server, description="Machine tab only: a body's last `rows` jobs, each with its brief "
+                             "(`question`, `smallest`, `against`), who approved it, how many "
+                             "times the same command ran before (`reruns`), what it took against "
+                             "its prediction and how it ended; and those waiting for a yes.")
+    def job_ledger(body: str, rows: Count = 60) -> dict[str, Any]:
+        return client.call("job_ledger", body=body, rows=rows)
 
     @tool(server, description="Rebuild your sandbox's body from its definition and swap "
                              "it in. Returns exactly one of rebuilt, already_current or "
@@ -836,6 +913,19 @@ def build_machine_server(client: ApiClient):
                              "memory now.")
     def memory() -> dict[str, Any]:
         return call("memory")
+
+    @tool(server, description="A body's last `rows` jobs, each with its brief (what it was to "
+                             "learn, why nothing cheaper, the case against it), how many times "
+                             "the same command ran before, what it took against its prediction "
+                             "and how it ended; and those waiting for a yes.")
+    def job_ledger(body: str, rows: Count = 60) -> dict[str, Any]:
+        return call("job_ledger", body=body, rows=rows)
+
+    @tool(server, description="A body's last `rows` sessions, each with the time it was granted "
+                             "and worked, and the lessons those that ran over left, in order: "
+                             "what followed a lesson says whether it was acted on.")
+    def session_ledger(body: str, rows: Count = 60) -> dict[str, Any]:
+        return call("session_ledger", body=body, rows=rows)
 
     @tool(server, description="Recreate a sandbox from its recorded intent: its anchor, body "
                              "and view.")
