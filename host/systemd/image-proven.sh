@@ -13,4 +13,10 @@ esac
 unshare -m sh -c 'mount -o remount,rw /boot && grub2-editenv - unset raigolmi_trial'
 # What no image here holds any more: an upgrade drops the one before the last from the boot entries,
 # and its files stay until something asks for them to go.
-exec rpm-ostree cleanup --base
+# rpm-ostree refuses while another transaction runs, such as setup.ps1 settling the same trial
+# (common.ps1 $settleTrial, which waits on this one the same way).
+for try in $(seq 30); do
+  rpm-ostree cleanup --base && exit 0
+  [ "$try" -lt 30 ] || exit 1
+  sleep 10
+done
