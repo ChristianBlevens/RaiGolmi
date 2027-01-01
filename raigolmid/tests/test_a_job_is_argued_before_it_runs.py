@@ -85,11 +85,30 @@ def test_a_refused_or_withdrawn_job_never_runs(h):
     _start(m)
     m.tab(MACHINE)["approve_job"](BODY, "y50", False, "run one year first")
     assert any("run one year first" in q["content"] for q in m.queued(BODY))
+    refused = {"by": "the machine tab", "reason": "run one year first"}
+    for jobs_kept in (h.session.jobs, jobs.Jobs(h.session, h.events)):   # and a daemon restarted
+        [listed] = jobs_kept.list(BODY)
+        assert (listed["state"], listed["refused"]) == ("refused", refused)
+    with pytest.raises(JobError, match="run one year first"):
+        m.tab(BODY)["job_wait"](name="y50", timeout=0)
     _start(m)
+    assert [j["state"] for j in m.tab(BODY)["jobs"]()] == ["awaiting approval"]
     assert m.tab(BODY)["job_stop"](name="y50", reason="a unit test does it")["state"] == "withdrawn"
     _tick(m)
     assert _ran(h) == 0 and h.session.jobs.asks() == []
     assert not [q for q in m.queued(MACHINE) if q["cause"] == "coordinator.job_asked"]
+
+
+def test_a_refused_rerun_is_listed_beside_the_run_that_ended(h):
+    m = Machine(h)
+    h.session.manage(BODY, True)
+    _start(m, expect=60)
+    h.launchers.end_job(instance_of(h.session, BODY), 1, 0)
+    h.session.jobs.wait(BODY, "y50")
+    _start(m)
+    m.tab(MACHINE)["approve_job"](BODY, "y50", False, "it ran already")
+    listed = {j["state"]: j for j in m.tab(BODY)["jobs"]()}
+    assert set(listed) == {"refused", "exited"} and "refused" not in listed["exited"]
 
 
 def _answer(h, m, permissions, answer: str) -> None:
@@ -140,8 +159,14 @@ def test_a_low_prediction_is_no_way_around_the_yes(h):
                                       expect_more=3600)
     assert asked["state"] == "awaiting approval"
     assert h.session.jobs.list(BODY)[0]["state"] == "OVERRUN", "paused until the yes"
+    m.tab(MACHINE)["approve_job"](BODY, "y50", False, "what is it reading")
+    [paused] = h.session.jobs.list(BODY)
+    assert (paused["state"], paused["refused"]["reason"]) == ("OVERRUN", "what is it reading")
+    m.tab(BODY)["job_defend"](name="y50", reason="the disk is slow", observed="year 4",
+                              expect_more=3600)
     m.tab(MACHINE)["approve_job"](BODY, "y50", True, "nearly there")
-    assert h.session.jobs.list(BODY)[0]["state"] == "running"
+    [runs] = h.session.jobs.list(BODY)
+    assert runs["state"] == "running" and "refused" not in runs
 
 
 def test_a_body_sets_its_own_pace(h):

@@ -666,13 +666,31 @@ def test_an_answer_keyed_by_a_host_path_is_keyed_as_the_agent_sees_it(monkeypatc
 
 def test_what_arrives_mid_turn_names_the_paths_the_agent_sees(monkeypatch, capsys):
     import argparse
+    import io
     import rai.__main__ as rai_main
 
     monkeypatch.setenv("RAIGOLMI_MOUNTS", json.dumps(HOST))
     monkeypatch.setattr(rai_main, "_client", lambda: _Answering(["built /host/work/app"]))
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"tool_name": "Bash"}'))
     assert rai_main.cmd_agent_activity(argparse.Namespace(state="tool")) == 0
     said = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert "built /work/app" in said and "/host/work" not in said
+
+
+def test_a_subagents_tool_call_takes_nothing_meant_for_its_tab(monkeypatch, capsys):
+    """Its hook's output goes into the subagent's conversation, which the tab never reads."""
+    import argparse
+    import io
+    import rai.__main__ as rai_main
+
+    def asked():
+        raise AssertionError("a subagent's call took the tab's messages")
+
+    monkeypatch.setattr(rai_main, "_client", asked)
+    monkeypatch.setattr("sys.stdin", io.StringIO(
+        '{"tool_name": "Bash", "agent_id": "a4a67037c58f45f81", "agent_type": "claude"}'))
+    assert rai_main.cmd_agent_activity(argparse.Namespace(state="tool")) == 0
+    assert capsys.readouterr().out == ""
 
 
 class _Bodies:

@@ -119,6 +119,11 @@ class Paths:
         return self.state / "job-asks.json"
 
     @property
+    def job_refusals(self) -> Path:
+        """Each tab's jobs refused, with who refused them and why (`jobs.py`)."""
+        return self.state / "job-refusals.json"
+
+    @property
     def session_times(self) -> Path:
         """How long each body tab's session has worked, its grant and its request for more
         (`sessiontime.py`)."""

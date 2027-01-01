@@ -1323,6 +1323,11 @@ def cmd_agent_activity(args) -> int:
         # PostToolUse: what reached the tab while it works, added to the turn as the harness's
         # own context at this tool call (`Channels.take_midturn`); nothing printed otherwise.
         # In the paths the agent reaches, as its channel's pushes are (`mcp_server.SeenInside`).
+        # A subagent's tool calls run this hook too, and what it prints goes into the
+        # subagent's conversation, which the tab never reads: `agent_id` is in the input of
+        # those alone, so they take nothing and it waits for the tab's own next call.
+        if "agent_id" in json.load(sys.stdin):
+            return 0
         from raigolmid.mcp_server import SeenInside
         said = SeenInside(_client()).call("midturn")
         if said:

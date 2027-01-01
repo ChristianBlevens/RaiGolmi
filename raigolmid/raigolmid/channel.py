@@ -9,7 +9,8 @@ user (`questions.py`), and a message between tabs or its answer (`messages.py`, 
 
 A push to a busy session is refused as untrusted, so a tab is pushed one message at a time and
 only while idle; what a person would type into it reaches a working tab at its next tool call
-instead, through its `PostToolUse` hook (`take_midturn`). A channel Claude Code has not registered drops a push silently, and nothing
+instead, through its `PostToolUse` hook (`take_midturn`) — its own call, never a subagent's,
+whose conversation the tab does not read. A channel Claude Code has not registered drops a push silently, and nothing
 tells the server when it is (a push even 9 ms early is lost). So a push counts as heard
 only on positive evidence: the turn it starts, whose prompt hook reports the push's `seq`
 (`agent.busy` with `channel_seq`). A turn the user typed carries none, so it never hears a

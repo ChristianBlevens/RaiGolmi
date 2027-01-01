@@ -35,8 +35,10 @@ is to learn and what that decides (`question`), why nothing cheaper answers it (
 the case against running it (`against`). One predicted past its body's `[pace]`
 `unapproved_job_minutes` is an ask, not yet a job (`_asks`, kept in `Paths.job_asks`): the machine
 tab answers it for a tab it manages and the user for any other (`coordinator.py` puts it to them),
-and a yes starts it (`approve`). A short job whose defence takes it past that is the same ask,
-since a low prediction would otherwise be the way around it; it stays paused until the yes. The
+and a yes starts it (`approve`). A no is kept with its reason (`_refusals`), so `list` and `wait`
+say it until the job is asked for or started again, or the tab's work ends or passes on. A short
+job whose defence takes it past that is the same ask, since a low prediction would otherwise be
+the way around it; it stays paused until the yes. The
 machine tab's own jobs start on their brief while it manages tabs, since nobody is there to ask.
 The brief, who approved it and how many times the same command ran before are in its ledger row,
 which the machine tab and the janitor read (`ledger`).
@@ -170,6 +172,9 @@ class Jobs:
         # Jobs waiting for a yes, by tab and name.
         self._asks: dict[str, dict[str, dict[str, Any]]] = (
             load_json(session.paths.job_asks, "jobs waiting for approval") or {})
+        # Jobs answered no, by tab and name.
+        self._refusals: dict[str, dict[str, dict[str, Any]]] = (
+            load_json(session.paths.job_refusals, "jobs refused") or {})
         # The planned restart's cause and when its hold on new jobs ends (`restarting`).
         self._restart: tuple[str, float] | None = None
         self._seen_saved = 0.0
@@ -199,6 +204,24 @@ class Jobs:
     def _save_asks(self) -> None:
         """Under `_lock`."""
         save_json(self.session.paths.job_asks, self._asks)
+
+    def _save_refusals(self) -> None:
+        """Under `_lock`."""
+        save_json(self.session.paths.job_refusals, self._refusals)
+
+    def _forget_refusal(self, tab_id: str, name: str) -> None:
+        """Under `_lock`. What was refused is asked again, or is over."""
+        named = self._refusals.get(tab_id, {})
+        if named.pop(name, None) is None:
+            return
+        if not named:
+            del self._refusals[tab_id]
+        self._save_refusals()
+
+    def _refused(self, tab_id: str, name: str) -> dict[str, Any]:
+        """Under `_lock`. `refused` for a job's answer: who said no to it, and why; else empty."""
+        no = self._refusals.get(tab_id, {}).get(name)
+        return {} if no is None else {"refused": {"by": no["by"], "reason": no["reason"]}}
 
     # --- the ledger --------------------------------------------------------------------
 
@@ -265,6 +288,7 @@ class Jobs:
                           "printed": printed, "seconds": seconds}
             if name in self._asks.get(tab_id, {}):
                 self._take_ask(tab_id, name)        # its defence, which nothing is left to hear
+            self._forget_refusal(tab_id, name)
             self._save()
         row = {"name": name, "tab": tab_id, "brief": job["brief"],
                "approved": job["approved"], "reruns": job["reruns"], "cmd": job["cmd"], "expect": job["expect"], "basis": job["basis"],
@@ -343,6 +367,7 @@ class Jobs:
         with self._lock:
             self._recent.pop((tab_id, name), None)
             self._jobs.setdefault(tab_id, {})[name] = job
+            self._forget_refusal(tab_id, name)
             self._save()
         self.events.emit("job.started", tab=tab_id, instance=instance_id, name=name, cmd=cmd,
                          expect=expect, basis=basis, brief=brief, reruns=reruns)
@@ -383,6 +408,7 @@ class Jobs:
                "reruns": self._reruns(self._body(tab_id), cmd), "at": now, "permission": None}
         with self._lock:
             self._asks.setdefault(tab_id, {})[name] = ask
+            self._forget_refusal(tab_id, name)
             self._save_asks()
         self.events.emit("job.asked", tab=tab_id, name=name, cmd=cmd, expect=expect,
                          brief=brief, defence=defence)
@@ -455,7 +481,12 @@ class Jobs:
     def refuse(self, tab_id: str, name: str, by: str, reason: str,
                ask_id: str | None = None) -> None:
         """A no: nothing runs, and one paused past its prediction stays paused."""
-        self._answered(tab_id, name, ask_id)
+        with self._lock:
+            ask = self._answered(tab_id, name, ask_id)
+            self._refusals.setdefault(tab_id, {})[name] = {
+                "by": by, "reason": reason, "cmd": ask["cmd"], "cwd": ask["cwd"],
+                "expect": ask["expect"], "defence": ask["defence"] is not None}
+            self._save_refusals()
         self.events.emit("job.refused", tab=tab_id, name=name, by=by, reason=reason)
 
     # --- a planned restart ---------------------------------------------------------------
@@ -493,6 +524,10 @@ class Jobs:
         with self._lock:
             job = self._jobs.get(tab_id, {}).get(name)
             asked = name in self._asks.get(tab_id, {})
+            no = self._refusals.get(tab_id, {}).get(name)
+        if job is None and no is not None:
+            raise JobError(f"job {name!r} was refused by {no['by']}, and nothing of it runs: "
+                           f"{no['reason']}")
         if job is None and asked:
             raise JobError(f"job {name!r} waits for a yes before it runs, and nothing of it "
                            "runs yet: the answer comes to you as a message")
@@ -713,7 +748,8 @@ class Jobs:
         # A tab gone from the intent with its jobs still here closed while the daemon was
         # down, between `Session._close` and `close`.
         with self._lock:
-            unclosed = (self._jobs.keys() | self._asks.keys()) - set(list(self.session.intent.tabs))
+            unclosed = ((self._jobs.keys() | self._asks.keys() | self._refusals.keys())
+                        - set(list(self.session.intent.tabs)))
         for tab_id in unclosed:
             try:
                 self.close(tab_id)
@@ -754,6 +790,8 @@ class Jobs:
             if (asks := self._asks.pop(tab_id, None)) is not None:
                 self._asks[successor] = asks
                 self._save_asks()
+            if self._refusals.pop(tab_id, None) is not None:
+                self._save_refusals()
             self._save()
         if kept:
             self.events.emit("job.handed_on", tab=successor, closed=tab_id,
@@ -789,6 +827,8 @@ class Jobs:
             mine = self._jobs.pop(tab_id, {})
             if self._asks.pop(tab_id, None) is not None:
                 self._save_asks()
+            if self._refusals.pop(tab_id, None) is not None:
+                self._save_refusals()
             for name, job in mine.items():
                 if "end" not in job:
                     said.append({"name": name, "cmd": job["cmd"],
@@ -889,6 +929,7 @@ class Jobs:
             job["defences"].append(defence)
             job["overrun"] = None
             job["until"] = time.time() + expect_more
+            self._forget_refusal(tab_id, name)
             self._save()
         self.events.emit("job.defended", tab=tab_id, instance=job["instance"], name=name,
                          reason=reason, observed=observed, expect_more=expect_more,
@@ -913,6 +954,7 @@ class Jobs:
             except LauncherError as exc:
                 raise JobError(f"job {name!r} could not be stopped: {exc}") from exc
             job["stopped"], job["overrun"] = reason, None
+            self._forget_refusal(tab_id, name)
             self._save()
         self.events.emit("job.stopped", tab=tab_id, instance=job["instance"], name=name,
                          reason=reason, withdraws=f"job {name}")
@@ -936,7 +978,9 @@ class Jobs:
             printed = state["printed"]
             time.sleep(min(POLL_SECONDS, max(deadline - time.monotonic(), 0.0)))
         state.pop("printed", None)
-        return {"name": name, "seconds": self._seconds(job), **state}
+        with self._lock:
+            refused = self._refused(tab_id, name)
+        return {"name": name, "seconds": self._seconds(job), **state, **refused}
 
     def list(self, tab_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -945,13 +989,21 @@ class Jobs:
                     "expect": ask["expect"], "state": "awaiting approval"}
                    for name, ask in self._asks.get(tab_id, {}).items()
                    if ask["defence"] is None]
+            out += [{"name": name, "cmd": no["cmd"], "cwd": no["cwd"], "expect": no["expect"],
+                     "state": "refused", **self._refused(tab_id, name)}
+                    for name, no in self._refusals.get(tab_id, {}).items()
+                    if not no["defence"]]
+            # A refused defence is said on its job, which stays paused.
+            paused = {name: self._refused(tab_id, name)
+                      for name, no in self._refusals.get(tab_id, {}).items() if no["defence"]}
         for name, job in mine.items():
             self._due(tab_id, name, job)
             state = self._state(tab_id, name, job)
             state.pop("printed", None)
             out.append({"name": name, "cmd": job["cmd"], "cwd": job["cwd"],
                         "seconds": self._seconds(job),
-                        "expect": job["expect"], "defences": len(job["defences"]), **state})
+                        "expect": job["expect"], "defences": len(job["defences"]), **state,
+                        **paused.get(name, {})})
         return out
 
     def recorded(self, tab_id: str) -> list[dict[str, Any]]:
