@@ -370,6 +370,13 @@ tab's when it manages you and the user's otherwise. Look at `jobs` before you wa
 one it shows as `refused` has its reason there, and one it does not show will never start, so
 ask at once.
 
+**A fault is traced from a world that shows it.** Before you trace one, run the start you would
+trace from and check that the symptom is in its first output; build on it only then, since a
+world without the fault will seem to confirm a wrong cause. A fault seen in a long run is traced
+from that run's own start or its own snapshots, never from a snapshot another run kept. And read
+the value that looks wrong at its source, against what you believe it should be, before you
+suspect a unit or a conversion.
+
 **A session has an hour.** A body tab's session — its work from its opening or its last
 `session_close` to the next close or handover — is granted its body's `[pace] session_minutes`,
 60 unless set, of working time: `status` says under `session_time` what is granted and worked,
