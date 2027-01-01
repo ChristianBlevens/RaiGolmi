@@ -762,7 +762,7 @@ def test_a_turn_end_of_a_tab_closed_since_never_reaches_the_machine_tab(h):
     assert (stale.tab, stale.data["cause"]) == (MACHINE, "coordinator.idle")
 
 
-def test_a_tabs_own_jobs_and_cut_turn_are_not_carried_to_its_successor(h):
+def test_a_tabs_cut_turn_is_not_carried_to_its_successor_and_word_of_its_jobs_is(h):
     m = Machine(h)
     m.tab(MACHINE)["manage"](tab=BODY)
     m.tab(BODY)["agent_activity"](busy=True)
@@ -775,9 +775,9 @@ def test_a_tabs_own_jobs_and_cut_turn_are_not_carried_to_its_successor(h):
 
     [successor] = [t for t in h.session.intent.tabs.values() if t.continues == BODY]
     assert [q["cause"] for q in m.queued(successor.tab_id)] == [
-        "coordinator.continued", "coordinator.directed"], "its sandbox and turn ended with it"
+        "coordinator.continued", "job.overrun", "coordinator.directed"], "its turn ended with it"
     [dropped] = h.events_of("channel.not_carried")
-    assert dropped.data["causes"] == ["job.overrun", "limits.continued"]
+    assert dropped.data["causes"] == ["limits.continued"]
 
 
 def _asked_at_its_budget(h) -> Machine:

@@ -4,7 +4,8 @@ container was recreated under it, and otherwise returns at its deadline with it 
 it prints, the stall watch reads the tab's work as moving. Past its prediction it is paused
 and said as OVERRUN until a defence names a new cause, and three overruns end it; its end is
 a row in its body's ledger, handed back to the next start of the same command, and said as it
-was first seen. A job ends with its tab, and the tab taking its work over is told how."""
+was first seen. A job passes, running, to the tab that takes its tab's work over, and ends
+with a tab closed with no successor."""
 from __future__ import annotations
 
 import signal
@@ -77,19 +78,64 @@ def test_a_job_seen_exited_stays_exited_when_its_toolbelt_is_recreated(h):
                                                                      "40 passed\n")
 
 
-def test_a_job_ends_with_its_tab_and_the_successor_is_told_how(h):
+def test_a_job_runs_on_in_the_tab_that_takes_its_work_over(h):
+    tab, instance = h.tab("myapi"), _instance(h)
+    jobs_ = h.session.jobs
+    jobs_.start(tab, instance, "y50", ["sim", "--years", "50"], 1000, "a guess")
+    _past_due(h, tab, "y50")
+    jobs_.tick()
+    jobs_.defend(tab, "y50", "a cold cache", "year 12 written", 600)
+    view = h.runtime.inspect(naming.view(instance))
+
+    successor = h.session.succeed_tab(tab, by="self").tab_id
+    assert h.runtime.inspect(naming.view(instance)).id == view.id, "its sandbox is untouched"
+    assert instance_of(h.session, successor) == instance
+    assert "end" not in _signals(h, instance)
+    [listed] = jobs_.list(successor)
+    assert (listed["state"], listed["defences"]) == ("running", 1)
+    assert "'y50' (sim --years 50): running" in jobs_.handed_on_line(successor)
+
+    _past_due(h, successor, "y50")
+    jobs_.tick()
+    assert h.events_of("job.overrun")[-1].tab == successor
+    assert "paused" in jobs_.handed_on_line(successor)
+    with pytest.raises(JobError, match="given before"):
+        jobs_.defend(successor, "y50", "a cold cache", "year 20 written", 600)
+
+    h.launchers.end_job(instance, 1, 0)
+    assert jobs_.wait(successor, "y50")["exit_code"] == 0
+    # Its end is there for one more tab to read, and is not kept down the whole chain.
+    third = h.session.succeed_tab(successor, by="self").tab_id
+    assert jobs_.list(third)[0]["exit_code"] == 0 and jobs_.handed_on_line(third) == ""
+    fourth = h.session.succeed_tab(third, by="self").tab_id
+    assert jobs_.list(fourth) == []
+
+
+def test_a_look_begun_before_a_hand_on_leaves_the_job_to_its_new_tab(h):
+    tab, instance = h.tab("myapi"), _instance(h)
+    h.session.jobs.start(tab, instance, "y50", ["sim"], 1000, "a guess")
+    _past_due(h, tab, "y50")
+    job = h.session.jobs._jobs[tab]["y50"]
+    h.session.succeed_tab(tab, by="self")
+    h.session.jobs._look(tab, "y50", job)
+    h.session.jobs._due(tab, "y50", job)
+    assert h.events_of("job.overrun") == [], "said to a closed tab, where nobody reads it"
+
+
+def test_a_job_ends_with_a_tab_closed_with_no_successor(h):
     tab, instance = h.tab("myapi"), _instance(h)
     h.session.jobs.start(tab, instance, "carry", ["sleep", "900"], 1000, "a guess")
     launcher = h.launchers.launcher(instance)
-    successor = h.session.succeed_tab(tab, by="self").tab_id
+    # Closed by the tab that holds the sandbox now, not the one that opened it.
+    holder = h.session.succeed_tab(tab, by="self").tab_id
+    h.session.close_tab(holder)
     assert h.runtime.inspect(naming.view(instance)) is None, "its sandbox stopped with it"
     assert h.launchers.jobs[launcher][1]["signals"] == ["end"]
     [told] = h.events_of("job.ended_with_tab")
-    assert (told.tab, told.data["closed"]) == (successor, tab)
-    assert "'carry' (sleep 900): ended" in told.data["deliver"]["content"]
-    assert h.session.jobs.list(successor) == [] and tab not in h.session.jobs._jobs
+    assert told.tab == holder and [j["name"] for j in told.data["jobs"]] == ["carry"]
+    assert holder not in h.session.jobs._jobs
     [row] = h.session.jobs.similar("myapi", ["sleep", "900"])
-    assert row["ended"] == "handed on" and successor in row["why"]
+    assert row["ended"] == "closed" and holder in row["why"]
 
 
 def test_a_job_defended_or_ended_withdraws_its_waiting_overrun_notice(h):

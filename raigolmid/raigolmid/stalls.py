@@ -232,7 +232,9 @@ class Stalls:
                   since: float) -> dict[str, Any]:
         """What the janitor judges by, read-only: what the tab last called and waits on, its
         jobs' predictions and the defences of each overrun, and what runs in its agent's container and a body tab's sandbox toolbelt, where those calls ran."""
-        sandbox = None if body is None else naming.instance_id(body, tab_id)
+        # With none open, the one it would open: its refusal below says there is none.
+        sandbox = None if body is None else (self.session.intent.sandbox_of(tab_id)
+                                             or naming.instance_id(body, tab_id))
         containers = [naming.agent(tab_id)] + ([] if sandbox is None else [naming.view(sandbox)])
         processes = {}
         for container in containers:

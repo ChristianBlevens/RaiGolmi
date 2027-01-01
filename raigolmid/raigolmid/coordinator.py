@@ -196,12 +196,13 @@ def hold_message(stop_when: str | None, situation: str) -> str:
             "message. Do nothing more of the work until it comes.")
 
 
-def restart_message(tab: str, continues: str, opened: str) -> str:
-    """What the user would type to start a session: the work's direction is in the document."""
+def restart_message(tab: str, continues: str, opened: str, jobs: str) -> str:
+    """What the user would type to start a session: the work's direction is in the document.
+    `jobs` is `Jobs.handed_on_line`."""
     return (f"You are tab {tab}, taking over tab {continues}'s work in a fresh conversation, "
             f"{opened}. Read /work/{documents.SESSION_START} and continue the work from it. "
             f"~/{documents.THOUGHTS} is this conversation's own record; {continues}'s is "
-            "archived with its conversation.")
+            f"archived with its conversation.{jobs}")
 
 
 def handed_on_line(handed: HandedOn, successor: str) -> str:
@@ -757,14 +758,16 @@ class Coordinator:
                     self._handed.add((successor.tab_id, f"run@{run.started}"))
             self.events.emit("coordinator.machine_restarted", tab=successor.tab_id, deliver={
                 "content": machine_restart_message(tab.tab_id, self._last_report(),
-                                                   running(self.session)),
+                                                   running(self.session))
+                + self.session.jobs.handed_on_line(successor.tab_id),
                 "meta": {"from": "daemon"}})
             return
         opened = f"opened as {tab.tab_id} ended its conversation"
         if tab.managed:
             opened += "; the machine tab manages this work for the user"
         self.events.emit("coordinator.continued", tab=successor.tab_id, deliver={
-            "content": restart_message(successor.tab_id, tab.tab_id, opened),
+            "content": restart_message(successor.tab_id, tab.tab_id, opened,
+                                       self.session.jobs.handed_on_line(successor.tab_id)),
             "meta": {"from": "daemon"}})
         if tab.managed:
             used = (f" at {tokens // 1000}k of the "
@@ -1093,7 +1096,8 @@ def hand_on(session: "Session", channels: Channels, tab: str) -> dict[str, Any]:
     handed = channels.handed_on(successor.tab_id)
     session.events.emit("coordinator.restarted", tab=successor.tab_id, deliver={
         "content": restart_message(successor.tab_id, tab, "opened by the machine tab, which "
-                                   "manages this work for the user"),
+                                   "manages this work for the user",
+                                   session.jobs.handed_on_line(successor.tab_id)),
         "meta": {"from": "machine"}})
     return {"tab": successor.tab_id, "continues": tab, "status": "started",
             "next": f"{successor.tab_id} takes over {tab}'s work, which is closed and "

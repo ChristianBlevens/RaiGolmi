@@ -453,21 +453,24 @@ def test_a_closed_tabs_home_is_archived_and_the_fresh_tab_starts_fresh(h):
                     .glob("-archived-*")), "an archive holds its own conversation only"
 
 
-def test_a_tab_that_continues_another_is_given_its_sandbox(h):
-    """The face stays on the work's body across a hand-on: the successor's sandbox comes up
-    with the same toolbelt without its agent asking, and the face is moved onto it."""
-    old = h.open_sandbox("myapi", "python-dev")
+def test_a_tab_that_continues_another_is_given_its_sandbox(h, monkeypatch):
+    """The sandbox passes as it is: the same containers under the same id, the face never
+    moved off it, and a daemon that starts again adopts it as the successor's."""
+    sandbox = h.open_sandbox("myapi", "python-dev")
+    before = {c.name: c.id for c in h.runtime.list() if "agent" not in c.name}
+    shown = []
+    monkeypatch.setattr(h.session.face_mounts, "show", shown.append)
     successor = h.session.succeed_tab(h.tab("myapi"), by="machine").tab_id
-    deadline = time.monotonic() + 20
-    while not any(e.tab == successor for e in h.events_of("sandbox.opened")):
-        assert time.monotonic() < deadline, h.event_types()[-20:]
-        time.sleep(0.05)
-    carried = naming.instance_id("myapi", successor)
-    assert h.session.intent.focused_instance == carried
-    assert h.session.intent.instances[carried].toolbelt == "python-dev"
-    assert old not in h.session.intent.instances
+    assert {c.name: c.id for c in h.runtime.list() if "agent" not in c.name} == before
+    assert h.session.intent.focused_instance == sandbox and shown == []
+    assert h.session.intent.instances[sandbox].refs == [naming.tab_ref(successor)]
+    assert h.session.instances.get(sandbox).refs == [naming.tab_ref(successor)]
     with pytest.raises(SessionError, match="already open"):
         h.session.sandbox_open(successor, "python-dev")
+    h.session.toolbelt_swap(successor, "python-dev")
+    h.session.reconcile()
+    assert h.runtime.inspect(naming.view(sandbox)).id == before[naming.view(sandbox)]
+    assert h.session.intent.sandbox_of(successor) == sandbox
 
 
 def test_a_hand_on_is_whole_when_the_face_cannot_show_the_change(h, monkeypatch):

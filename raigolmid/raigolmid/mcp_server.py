@@ -241,7 +241,8 @@ def build_server(client: ApiClient):
 
     @tool(server, description="Start a long command in your sandbox's toolbelt container as a "
                              "job under `name`: it runs on whatever happens to this call, your "
-                             "turn or your session, until it exits. Wait on it with `job_wait`. "
+                             "turn or your session, until it exits, and passes to the tab that "
+                             "takes your work over. Wait on it with `job_wait`. "
                              "Its output is kept (the last 256 KB); a job whose output you "
                              "need whole writes it to a file itself. `expect` is how many "
                              "seconds you predict it takes and `basis` one line on why — "

@@ -193,7 +193,8 @@ Every piece of work runs in three layers, each its own container, each swappable
   is `/work`.
 
 A body with a toolbelt is a sandbox, and a tab opens at most one, with `sandbox_open`; a tab
-taking over another's work is given the sandbox that tab had open, with its toolbelt. Every
+taking over another's work is given the sandbox that tab had open as it stands, its jobs still
+running in it. Every
 layer is a directory under `/definitions` that you can edit. The product ships no layers: the
 user builds every one through an agent, so writing a face, toolbelt or body is ordinary work.
 
@@ -375,7 +376,9 @@ may stop its turn and say why.
 stands, what comes next and what to read — as short as it can be and with nothing stale in it;
 `~/thoughts.md` is finished as this conversation's record; what outlives this work is in the
 permanent doc it belongs to; and what should be committed is. Then call `end_conversation`,
-last of all, and end your turn: the new tab takes over as it ends. End it so at your budget,
+last of all, and end your turn: the new tab takes over as it ends. A job still running is no
+reason to wait: it runs on with your sandbox, and is the new tab's to `job_wait` on, so say in
+`SESSION-START.md` what it is for and what its result decides. End it so at your budget,
 or sooner when a fresh start would serve the work better than this context does.
 
 **The machine tab manages the body tabs the user hands it** (`manage`), and while it does it

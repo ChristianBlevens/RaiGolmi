@@ -30,9 +30,10 @@ since a prediction far too long hides a fault as well as one too short. The end 
 job as first seen, so a toolbelt recreated later never turns an exit into "gone", and it
 withdraws an overrun notice still waiting in the tab's channel (`withdraws`).
 
-A job ends with its tab (`close`): the tab's sandbox is its own and stops with it, so a job never
-passes to the tab that takes its work over. One still running is ended, each end not
-yet seen is a ledger row saying why, and the successor is told how each ended.
+A job belongs to the tab that holds its sandbox. When that tab hands its work on, both pass to the
+tab that takes it over as they stand (`hand_on`), and its opening message names the jobs still
+running (`handed_on_line`). A tab that closes with no successor ends its jobs (`close`), each end
+not yet seen a ledger row saying why.
 
 The watch looks at every job each `POLL_SECONDS`, asked about or not, and keeps when it was last
 seen running (`seen`), written every `SEEN_SECONDS` and as the daemon stops. A job that is gone
@@ -373,12 +374,17 @@ class Jobs:
 
     # --- the timer ---------------------------------------------------------------------
 
+    def _is_of(self, tab_id: str, name: str, job: dict[str, Any]) -> bool:
+        """Under `_lock`: whether the job is still this tab's. One handed on since the caller
+        read it is its new tab's to be told of, at the next look."""
+        return self._jobs.get(tab_id, {}).get(name) is job
+
     def _due(self, tab_id: str, name: str, job: dict[str, Any]) -> None:
         """Pauses the job if its prediction has run out and it is still running, and ends it
         at its third."""
         with self._lock:
-            if job["overrun"] is not None or "end" in job or job.get("stopped") \
-                    or time.time() < job["until"]:
+            if not self._is_of(tab_id, name, job) or job["overrun"] is not None \
+                    or "end" in job or job.get("stopped") or time.time() < job["until"]:
                 return
             known = self._known(job)
             if isinstance(known, str) or known["exit"] is not None:
@@ -416,22 +422,22 @@ class Jobs:
                                   "predicted": predicted, "reading": reading,
                                   "evidence": evidence}
             self._save()
-        seconds = round(time.time() - job["started"])
-        message = (f"Your job {name!r} ({' '.join(job['cmd'])}) has run {seconds} s against "
-                   f"a prediction of {predicted} s. Since the last check it used "
-                   f"{reading['cpu_seconds']} CPU seconds and printed "
-                   f"{reading['bytes_printed']} bytes. ")
-        if struck:
-            message += (f"Its prediction was wrong {STRIKES} times, so it is ended: it is not "
-                        "the task you think it is. Find out what it actually does — its tail, "
-                        "the defences you gave — before you start it again.")
-        else:
-            message += "It is paused, its work kept: " + self._overrun_said(job)["to_do"] + "."
-        self.events.emit("job.overrun", tab=tab_id, instance=job["instance"], name=name,
-                         count=job["overruns"], seconds=seconds, predicted=predicted,
-                         reading=reading, struck=struck, evidence=evidence,
-                         deliver={"content": message,
-                                  "meta": {"from": "daemon", "standing": f"job {name}"}})
+            seconds = round(time.time() - job["started"])
+            message = (f"Your job {name!r} ({' '.join(job['cmd'])}) has run {seconds} s against "
+                       f"a prediction of {predicted} s. Since the last check it used "
+                       f"{reading['cpu_seconds']} CPU seconds and printed "
+                       f"{reading['bytes_printed']} bytes. ")
+            if struck:
+                message += (f"Its prediction was wrong {STRIKES} times, so it is ended: it is not "
+                            "the task you think it is. Find out what it actually does — its tail, "
+                            "the defences you gave — before you start it again.")
+            else:
+                message += "It is paused, its work kept: " + self._overrun_said(job)["to_do"] + "."
+            self.events.emit("job.overrun", tab=tab_id, instance=job["instance"], name=name,
+                             count=job["overruns"], seconds=seconds, predicted=predicted,
+                             reading=reading, struck=struck, evidence=evidence,
+                             deliver={"content": message,
+                                      "meta": {"from": "daemon", "standing": f"job {name}"}})
 
     def _evidence(self, tab_id: str, name: str, job: dict[str, Any]) -> dict[str, Any]:
         """The machine as the job runs past its prediction, with the job's own last minutes and
@@ -456,6 +462,8 @@ class Jobs:
         """The job seen running, or its end recorded; a gone one is told to its tab."""
         key = (tab_id, name)
         with self._lock:
+            if not self._is_of(tab_id, name, job):
+                return
             if "end" in job:
                 self._recent.pop(key, None)
                 self._unread.discard(key)
@@ -499,7 +507,7 @@ class Jobs:
             unclosed = self._jobs.keys() - set(list(self.session.intent.tabs))
         for tab_id in unclosed:
             try:
-                self.close(tab_id, None)
+                self.close(tab_id)
             except Exception as exc:                       # noqa: BLE001
                 # Said rather than raised: this thread ending would end the daemon.
                 self.events.emit("job.watch_failed", tab=tab_id,
@@ -519,55 +527,77 @@ class Jobs:
                 self.events.emit("job.pause_failed", tab=tab_id, name=name,
                                  error=f"{type(exc).__name__}: {exc}")
 
-    def close(self, tab_id: str, successor: str | None) -> None:
-        """The tab closes, or hands its work on to `successor`: its jobs end with it. One still
-        running is ended, since it is the tab's alone and its sandbox stops with the tab; each
-        end not yet seen is recorded with why, and said to the successor."""
-        ended = "handed on" if successor is not None else "closed"
-        why = (f"tab {tab_id} handed its work on to {successor}, and a job ends with the tab "
-               "that started it" if successor is not None
-               else f"tab {tab_id} closed, and a job ends with the tab that started it")
+    def hand_on(self, tab_id: str, successor: str) -> None:
+        """The tab hands its work on to `successor`, whose jobs these are from here on, as they
+        stand: a running one runs on in the sandbox that passes with it, under its prediction
+        and defences. One that ended is kept for the next tab to read its end, and no further."""
+        with self._lock:
+            kept = {name: job for name, job in self._jobs.pop(tab_id, {}).items()
+                    if not job.get("handed_on_ended")}
+            for name, job in kept.items():
+                if "end" in job:
+                    job["handed_on_ended"] = True
+                if (recent := self._recent.pop((tab_id, name), None)) is not None:
+                    self._recent[(successor, name)] = recent
+                self._unread.discard((tab_id, name))
+            if kept:
+                self._jobs[successor] = kept
+            self._save()
+        if kept:
+            self.events.emit("job.handed_on", tab=successor, closed=tab_id,
+                             running=[n for n, job in kept.items() if "end" not in job],
+                             ended=[n for n, job in kept.items() if "end" in job])
+
+    def handed_on_line(self, tab_id: str) -> str:
+        """What the opening message of a tab that took work over says of the jobs that came
+        with it, as last seen; empty with none running."""
+        with self._lock:
+            running = {n: job for n, job in self._jobs.get(tab_id, {}).items()
+                       if "end" not in job}
+            lines = [f"- {name!r} ({' '.join(job['cmd'])}): "
+                     + ("paused past its prediction; `job_defend` or `job_stop` it"
+                        if job["overrun"] is not None else
+                        f"running for {self._seconds(job)} s, with "
+                        f"{max(round(job['until'] - time.time()), 0)} s of its prediction left")
+                     for name, job in running.items()]
+        if not lines:
+            return ""
+        return ("\n\nIts sandbox and its jobs are yours now, untouched by the hand-on. Do not "
+                "start these again; `job_wait` waits on them:\n" + "\n".join(lines))
+
+    def close(self, tab_id: str) -> None:
+        """The tab closes with no tab taking its work over: its jobs end with it, since its
+        sandbox stops; each end not yet seen is recorded with why."""
+        why = f"tab {tab_id} closed, and a job ends with the tab that holds it"
         said = []
         with self._lock:
             mine = self._jobs.pop(tab_id, {})
             for name, job in mine.items():
                 if "end" not in job:
                     said.append({"name": name, "cmd": job["cmd"],
-                                 "how": self._end_with_tab(tab_id, name, job, ended, why)})
+                                 "how": self._end_with_tab(tab_id, name, job, why)})
             self._save()
-        if not said:
-            return
-        told = {}
-        if successor is not None:
-            lines = "\n".join(f"- {j['name']!r} ({' '.join(j['cmd'])}): {j['how']}"
-                              for j in said)
-            told = {"deliver": {
-                "content": f"Your predecessor {tab_id}'s jobs ended when it handed its work on "
-                           f"to you, since a job is the tab's that started it and its sandbox "
-                           f"stopped with it:\n{lines}\nEach is a row in the body's job "
-                           "ledger, handed back when you start the same command.",
-                "meta": {"from": "daemon"}}}
-        self.events.emit("job.ended_with_tab", tab=successor or tab_id, closed=tab_id,
-                         continued_by=successor, jobs=said, **told)
+        if said:
+            self.events.emit("job.ended_with_tab", tab=tab_id, closed=tab_id, jobs=said)
 
-    def _end_with_tab(self, tab_id: str, name: str, job: dict[str, Any], ended: str,
+    def _end_with_tab(self, tab_id: str, name: str, job: dict[str, Any],
                       why: str) -> str:
         """Under `_lock`: the job's end recorded as its tab closes, and how it ended, said."""
         try:
             known = self._known(job)
             if isinstance(known, str):
                 self._end(tab_id, name, job, "gone", why=known)
-                return f"gone before the hand-on: {known}"
+                return f"gone before the close: {known}"
             if known["exit"] is not None:
                 self._state(tab_id, name, job)
-                return f"exited with code {known['exit']} before the hand-on"
+                return f"exited with code {known['exit']} before the close"
             self.session.views.client(job["instance"]).end(job["proc"])
         except (JobError, LauncherError) as exc:
-            self._end(tab_id, name, job, ended,
+            self._end(tab_id, name, job, "closed",
                       why=f"{why}; it could not be ended ({exc}), so it ends as its sandbox "
                           "stops")
             return f"could not be ended ({exc}); it ends as the sandbox stops"
-        self._end(tab_id, name, job, ended, why=why)
+        self._end(tab_id, name, job, "closed", why=why)
         return (f"ended after {self._seconds(job)} s of a predicted "
                 f"{job['expect']} s")
 

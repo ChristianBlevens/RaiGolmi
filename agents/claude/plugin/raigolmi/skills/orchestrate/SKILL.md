@@ -152,7 +152,8 @@ evidence, or a route the keeper did not take.
 - A tab whose turn already left its documents ready goes in one call, with `documents_ready`;
   while it is still finishing a turn, that call restarts it as the turn ends.
 - Long jobs are the tab's `job_start` and `job_wait`, never a background `&`: a tab waiting on
-  one is not stuck, and a job that crashed says so.
+  one is not stuck, and a job that crashed says so. Its jobs and sandbox pass to the new tab
+  still running, so hand a tab on when its conversation calls for it, never timed to a job.
 
 ## Your own budget and handover
 

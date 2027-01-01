@@ -164,8 +164,9 @@ class Session:
 
         self.queues = InstanceQueues()
         # A sandbox claimed and not yet up, set once its open ends either way: a tab's agent
-        # may call its tools before a carried sandbox (`succeed_tab`) is up, and they wait
-        # for it rather than meet the intent holding a sandbox with no containers yet.
+        # may call its tools before the sandbox it opened, or was handed while it opened
+        # (`succeed_tab`), is up, and they wait for it rather than meet the intent holding a
+        # sandbox with no containers yet.
         self._opening: dict[str, threading.Event] = {}
         self.builds = BuildLock()
         self.debouncer = Debouncer()
@@ -672,29 +673,35 @@ class Session:
         self.intent.add_ref(place.sandbox, ref)
         self._opening[place.sandbox] = threading.Event()
         body = self.catalogue.bodies[place.body] if place.body is not None else None
-        return lambda: self._bring_up_sandbox(tab_id, place, body, want, ref, before)
+        return lambda: self._bring_up_sandbox(tab_id, place, body, want, before)
 
     def _bring_up_sandbox(self, tab_id: str, place: Place, body: Body | None,
-                          want: InstanceIntent, ref: str, before: str | None) -> None:
+                          want: InstanceIntent, before: str | None) -> None:
+        """The tab that holds it once it is up may be the one `tab_id` handed its work on to
+        while it opened."""
         try:
             try:
                 self.queues.run(
                     place.sandbox,
-                    lambda: self._create(place.sandbox, body, want, [ref], tab_id),
+                    lambda: self._create(place.sandbox, body, want, list(want.refs), tab_id),
                     "sandbox-open", timeout=OPEN_TIMEOUT)
             except BaseException:
                 # A sandbox that did not come up is not held: the tab may open it again.
                 with self._lock:
-                    released = self._release(place.sandbox, tab_id)
+                    holder = self.intent.tab_for_instance(place.sandbox)
+                    released = (self._release(place.sandbox, holder.tab_id)
+                                if holder is not None else None)
                 self._stop_released(released)
                 raise
             with self._lock:
-                if not self._holds(tab_id, place.sandbox):
+                holder = self.intent.tab_for_instance(place.sandbox)
+                if holder is None:
                     # Closed while it opened; the close's stop was queued behind this create.
                     raise SessionError(f"tab {tab_id} was closed while its sandbox opened")
+                self.instances.get(place.sandbox).refs = list(want.refs)
                 self._refocus(before)
                 self.store.save(self.intent)
-                self.events.emit("sandbox.opened", tab=tab_id, instance=place.sandbox,
+                self.events.emit("sandbox.opened", tab=holder.tab_id, instance=place.sandbox,
                                  toolbelt=want.toolbelt)
         finally:
             self._opening.pop(place.sandbox).set()
@@ -917,8 +924,9 @@ class Session:
 
     def _place(self, tab: TabIntent) -> Place:
         """Where a tab works, sandbox open or not: a body tab on its body's working copy, the
-        machine tab on the no-body `/work`. The sandbox id is its sandbox's whether or
-        not it is open."""
+        machine tab on the no-body `/work`. The sandbox id is the one it holds, which keeps the
+        id of the tab that opened it when that tab handed its work on, or the one it would
+        open."""
         if tab.body is None:
             return Place(naming.WORK, None, self.paths.work, "main")
         body = self.catalogue.bodies.get(tab.body)
@@ -927,7 +935,8 @@ class Session:
                                "longer defined")
         working_copy = self._working_copy(body)
         branch = git.current_branch(working_copy) if git.is_repo(working_copy) else "main"
-        return Place(naming.instance_id(tab.body, tab.tab_id), tab.body, working_copy, branch)
+        sandbox = self.intent.sandbox_of(tab.tab_id) or naming.instance_id(tab.body, tab.tab_id)
+        return Place(sandbox, tab.body, working_copy, branch)
 
     def _holds(self, tab_id: str, sandbox: str) -> bool:
         want = self.intent.instances.get(sandbox)
@@ -1513,10 +1522,8 @@ class Session:
         start is still the work's tab: crashed, and the janitor's as an unfixable restart is,
         while what is on its way to it waits in its channel.
 
-        A sandbox the tab had open is the successor's from the start, with the same toolbelt:
-        the work's sandbox stays open across the hand-on, so the face's `/body` is gone only
-        while the old one stops and the new one starts, not until the new agent first needs
-        to run something."""
+        The tab's sandbox and its jobs pass to the successor as they are (`_close`): no
+        container is touched, so a job hours into its run goes on, and the face stays on it."""
         with self._lock:
             tab = self._closable(tab_id)
             if tab.held is not None:
@@ -1527,17 +1534,7 @@ class Session:
             self.intent.tabs[successor.tab_id] = successor
             if successor.managed and self.intent.run is not None:
                 self.intent.run.tabs.setdefault(successor.tab_id, successor.body)
-            held = self.intent.sandbox_of(tab_id)
-            toolbelt = self.intent.instances[held].toolbelt if held is not None else None
-            closed, released = self._close(tab, successor=successor.tab_id)
-            bring_up = None
-            if toolbelt is not None:
-                try:
-                    bring_up = self._claim_sandbox(successor.tab_id, toolbelt)
-                except SessionError as exc:
-                    # Its own `sandbox_open` meets the same refusal, so the agent is told then.
-                    self.events.emit("sandbox.carry_failed", tab=successor.tab_id,
-                                     continues=tab_id, toolbelt=toolbelt, error=str(exc))
+            closed, _ = self._close(tab, successor=successor.tab_id)
             self.store.save(self.intent)
             self.events.emit("tab.closed", **closed, reason="continued",
                              continued_by=successor.tab_id, by=by)
@@ -1557,24 +1554,7 @@ class Session:
                     f"start: {exc}")
             finally:
                 self.store.save(self.intent)
-        self._stop_released(released)
-        if bring_up is not None:
-            # Off the caller's thread: the coordinator hands the successor its first message
-            # once this returns, and a body's start can take minutes.
-            threading.Thread(target=self._carry_sandbox,
-                             args=(bring_up, successor.tab_id, tab_id, toolbelt),
-                             name=f"carry-{successor.tab_id}", daemon=True).start()
         return successor
-
-    def _carry_sandbox(self, bring_up: Callable[[], None], tab_id: str, continues: str,
-                       toolbelt: str) -> None:
-        try:
-            bring_up()
-        except Exception as exc:                       # noqa: BLE001 - said, and the tab opens it
-            # The hand-on is done whether or not the sandbox came up: the successor's own
-            # `sandbox_open` builds it again and meets whatever stopped this one.
-            self.events.emit("sandbox.carry_failed", tab=tab_id, continues=continues,
-                             toolbelt=toolbelt, error=str(exc))
 
     def _closable(self, tab_id: str) -> TabIntent:
         tab = self.intent.tabs.get(tab_id)
@@ -1587,10 +1567,10 @@ class Session:
 
     def _close(self, tab: TabIntent, successor: str | None = None
                ) -> tuple[dict[str, Any], str | None]:
-        """Under the lock: the tab's agent stopped, its home archived, its jobs ended with it
-        (told to `successor`, the tab taking its work over), its sandbox released and the tab
-        gone from the intent. What `tab.closed` says, and the released sandbox for
-        `_stop_released` once the lock is let go."""
+        """Under the lock: the tab's agent stopped, its home archived, and the tab gone from the
+        intent. Its sandbox and its jobs become `successor`'s, the tab taking its work over, as
+        they stand; with none, its jobs end and its sandbox is released. What `tab.closed`
+        says, and the released sandbox for `_stop_released` once the lock is let go."""
         try:
             self.agents.stop(tab.tab_id)
         except AgentError as exc:
@@ -1602,13 +1582,21 @@ class Session:
         except AgentError as exc:
             self.events.emit("agent.home_archive_failed", tab=tab.tab_id, reason=str(exc))
         self._prune_kept()
-        self.jobs.close(tab.tab_id, successor)
         held = self.intent.sandbox_of(tab.tab_id)
         released = None
-        if held is not None:
+        if successor is not None:
+            self.jobs.hand_on(tab.tab_id, successor)
+        else:
+            self.jobs.close(tab.tab_id)
+        if held is not None and successor is None:
             # While the tab is still the face tab, so the face is seen to leave its sandbox.
             released = self._release(held, tab.tab_id)
         before = self.intent.focused_instance
+        if held is not None and successor is not None:
+            self.intent.add_ref(held, naming.tab_ref(successor))
+            self.intent.drop_ref(held, naming.tab_ref(tab.tab_id))
+            if (instance := self.instances.get(held)) is not None:
+                instance.refs = list(self.intent.instances[held].refs)
         del self.intent.tabs[tab.tab_id]
         # The face tab may be another of the body's tabs now, and the active sandbox its.
         self._refocus_said(before)

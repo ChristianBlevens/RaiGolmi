@@ -1,18 +1,18 @@
-"""A hand-on claims the successor's sandbox at once and brings it up off the caller's thread
-(`Session.succeed_tab`), so the new agent can call its tools before the sandbox is up. They
-wait for the open rather than answer from a sandbox held in the intent with no containers."""
+"""A tab may hand its work on while its sandbox still opens (`Session.succeed_tab`): the open
+goes on for the tab that took it over, whose calls wait for it rather than answer from a
+sandbox held in the intent with no containers."""
 from __future__ import annotations
 
 import threading
 
-from raigolmid import naming
 from raigolmid.session import SessionError
 from tests.harness import Harness
 
 
-def test_a_successors_command_waits_for_its_carried_sandbox(tmp_path, monkeypatch):
+def test_a_successors_command_waits_for_the_sandbox_it_was_handed_opening(tmp_path, monkeypatch):
     h = Harness(tmp_path, monkeypatch)
-    h.open_sandbox("myapi", "python-dev")
+    h.session.select("body", "myapi")
+    tab = h.tab("myapi")
     h.launchers.exec_results["true"] = (0, "")
     entered, release = threading.Event(), threading.Event()
     create = h.session.instances.create
@@ -23,9 +23,11 @@ def test_a_successors_command_waits_for_its_carried_sandbox(tmp_path, monkeypatc
         return create(*args, **kwargs)
 
     monkeypatch.setattr(h.session.instances, "create", slow_create)
-    successor = h.session.succeed_tab(h.tab("myapi"), by="self").tab_id
-    carried = naming.instance_id("myapi", successor)
-    assert entered.wait(10), "the carried sandbox's create never started"
+    opener = threading.Thread(target=h.session.sandbox_open, args=(tab, "python-dev"))
+    opener.start()
+    assert entered.wait(10), "the sandbox's create never started"
+    successor = h.session.succeed_tab(tab, by="self").tab_id
+    carried = h.session.intent.sandbox_of(successor)
     assert h.session.opening(carried)
 
     answers: list[object] = []
@@ -42,6 +44,9 @@ def test_a_successors_command_waits_for_its_carried_sandbox(tmp_path, monkeypatc
     assert caller.is_alive(), f"exec answered while the sandbox opened: {answers}"
     release.set()
     caller.join(20)
+    opener.join(20)
     assert not h.session.opening(carried)
     [answer] = answers
     assert isinstance(answer, dict) and answer["exit_code"] == 0, answer
+    [opened] = h.events_of("sandbox.opened")
+    assert opened.tab == successor

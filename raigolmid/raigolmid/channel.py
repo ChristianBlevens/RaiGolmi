@@ -40,8 +40,8 @@ listening for the hook that says so, and the agent is the one that can tell a re
 **What is on its way to a tab handed on goes to the tab that takes its work over**
 (`tab.closed` with `continued_by`, `Session.succeed_tab`): its queue and its push not heard,
 in order, marked `carried_from`, behind only the successor's opening message (`OPENING`);
-not what spoke of the closed tab's own conversation or jobs, which ended with it
-(`OWN_CONVERSATION`). The
+not what spoke of the closed tab's own conversation, which ended with it
+(`OWN_CONVERSATION`); what was said of its jobs goes too, since they are the successor's now. The
 directions a tab took in its current turn are kept (`Tab.this_turn`), since a turn that ends in
 a handover may not have acted on them; `handed_on` gives both to the coordinator, which tells
 the machine tab.
@@ -95,18 +95,17 @@ OPENING = frozenset({"coordinator.continued", "coordinator.restarted",
                      "coordinator.machine_restarted"})
 # The meta key marking the usage-limit probe's continue (`limits.py`), pushed through the hold.
 PROBE = "probe"
-# What speaks of the closed tab's own conversation or sandbox, both ended by its handover: its
-# jobs, which end with it (`Jobs.close`, which tells the successor), a nudge to continue a turn
-# of its own, and an ask to make its documents ready and end (its budget, its wrap-up, its
+# What speaks of the closed tab's own conversation, ended by its handover: a nudge to continue a
+# turn of its own, and an ask to make its documents ready and end (its budget, its wrap-up, its
 # time, which the coordinator asks of the successor afresh where it holds of it too). Never
-# carried to its successor, which starts fresh on a sandbox of its own and would end at once.
+# carried to its successor, which starts fresh and would end at once.
 OWN_CONVERSATION = frozenset({"limits.continued", "remote_control.continued", "tab.unstuck",
                               "coordinator.restart_asked", "coordinator.wrap_up",
                               "coordinator.time_up"})
 
 
 def _died_with(message: "Message") -> bool:
-    return message.cause in OWN_CONVERSATION or message.cause.startswith("job.")
+    return message.cause in OWN_CONVERSATION
 
 
 # Claude Code's limit on what a hook adds to the conversation.
@@ -365,7 +364,7 @@ class Channels:
     def _carry(self, closed_id: str, closed: Tab, successor: str) -> None:
         """Under `_lock`: what was on its way to the closed tab, its push not heard first, goes
         to the front of its successor's queue — each `standing` only its newest, nothing of the
-        closed tab's own (`OWN_CONVERSATION`, jobs) — and the handover is kept for `handed_on`."""
+        closed tab's own (`OWN_CONVERSATION`) — and the handover is kept for `handed_on`."""
         waiting = list(closed.queue)
         if closed.pushed is not None and not closed.pushed.heard:
             waiting.insert(0, closed.pushed.message)

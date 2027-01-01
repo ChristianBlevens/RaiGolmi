@@ -1,6 +1,7 @@
 """Names for instances and the containers under them.
 
-Instance ids are `<body>@<tab>` — `myapi@tab-2`, the sandbox of that body's tab — and every
+Instance ids are `<body>@<tab>` — `myapi@tab-2`, the sandbox that tab opened, whose id stays as
+it is when the tab hands its work on and another holds it (`Intent.sandbox_of`) — and every
 container name is derived from one. The instance with no body, a toolbelt on `Paths.work`, is
 `work`: the one id with no `@`, so no body id can take it, and only ever the machine tab's.
 Derivation rather than storage is the point: after a crash the
@@ -79,7 +80,8 @@ _DNS = re.compile(r"[^a-z0-9-]")
 
 
 def host(instance: str) -> str:
-    """A sandbox's name on `network()`: `<body>.<tab>` (`myapi.tab-2`), or `work`. DNS takes
+    """A sandbox's name on `network()`: `<body>.<tab>` (`myapi.tab-2`), by the tab
+    that opened it, or `work`. DNS takes
     letters, digits and hyphens per label, so anything else in a body id becomes a hyphen;
     the tab is its own label, so no two sandboxes' names meet."""
     body, owner = split(instance)
