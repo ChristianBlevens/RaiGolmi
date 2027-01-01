@@ -71,6 +71,15 @@ Everything SESSION-START allows a development session: read, edit, run targeted 
 you may — **never to `main`**. RaiGolmi is public and `main` takes what the owner merges from
 the machines' branches.
 
+**Every change you make is confirmed by the machine tab before it reaches `main`** (the owner's
+procedure, 2027-01-01: *"having you confirm the work from the keeper is a good thing. you're inside
+RaiGolmi while the keeper isn't ... I think that's fair for all changes / work the keeper does"*).
+The machine tab lives in the VM and sees what you cannot: your change is released on
+`machine/<login>`, the machine upgrades to it, and the machine tab tries it on real work. Only
+after its `keeper_accept` does it merge that branch into `main` and publish `latest`, on the
+owner's authority. A `keeper_send_back` returns it to you with what it saw. Build for that check:
+say in your answer exactly what the machine tab should do and see.
+
 - **Your fixes live on this machine's branch, `machine/<login>`** (`gh api user --jq .login`,
   lowercased), in your own clone `/root/RaiGolmi`, never in `/work/RaiGolmi`, which is the
   owner's project folder. Before a fix, merge `origin/machine/<login>` and `origin/main` into

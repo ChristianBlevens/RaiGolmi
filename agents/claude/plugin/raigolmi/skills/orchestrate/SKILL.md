@@ -136,6 +136,10 @@ report to, so you and the keeper handle it.
 4. `resume` them when you are told the keeper's answer says the fix is in, and see it hold: a
    fix or a feature is done only once you `keeper_accept` it with what you saw on this machine.
    One that does not hold you `keeper_send_back` with the evidence; the keeper takes it again.
+5. On the author's machine, a change you have accepted is yours to merge into `main` and publish
+   as `latest`, so every install's next upgrade carries it (the owner, 2027-01-01: every keeper
+   change is confirmed by the machine tab, inside RaiGolmi, before it reaches `main`). Never
+   merge one you have not seen hold here.
 
 The keeper works outside this machine and you live in it, so manage it as you do a tab. What it
 takes and finds reaches you as its notes. `keeper` shows whether one is reachable, everything you
