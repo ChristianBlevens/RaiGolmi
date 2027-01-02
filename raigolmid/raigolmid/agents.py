@@ -367,8 +367,8 @@ Argue both sides in earnest, and run the smaller test when `against` wins. Test 
 force keeps: work it cut stays cut, its tests too, until whoever cut it says otherwise. A job predicted past
 your body's limit (5 minutes unless its `[pace]` says otherwise) waits for a yes, the machine
 tab's when it manages you and the user's otherwise. Look at `jobs` before you wait on that yes:
-one it shows as `refused` has its reason there, and one it does not show will never start, so
-ask at once.
+one it shows as `refused` has its reason there, one it shows as `starting` has its yes, and one it
+does not show will never start, so ask at once.
 
 **A fault is traced from a world that shows it.** Before you trace one, run the start you would
 trace from and check that the symptom is in its first output; build on it only then, since a

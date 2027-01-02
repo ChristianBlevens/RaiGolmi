@@ -35,10 +35,12 @@ is to learn and what that decides (`question`), why nothing cheaper answers it (
 the case against running it (`against`). One predicted past its body's `[pace]`
 `unapproved_job_minutes` is an ask, not yet a job (`_asks`, kept in `Paths.job_asks`): the machine
 tab answers it for a tab it manages and the user for any other (`coordinator.py` puts it to them),
-and a yes starts it (`approve`). A no is kept with its reason (`_refusals`), so `list` and `wait`
-say it until the job is asked for or started again, or the tab's work ends or passes on. A short
-job whose defence takes it past that is the same ask, since a low prediction would otherwise be
-the way around it; it stays paused until the yes. The
+and a yes starts it (`approve`): it is listed as `starting` until the launcher has it
+(`_starting`), so a job with a yes is never missing from its tab's list. A no is kept with its
+reason (`_refusals`), so `list` and `wait` say it until the job is asked for or started again, or
+the tab's work ends or passes on; a yes whose start fails is kept the same way, as the
+daemon's. A short job whose defence takes it past that is the same ask, since a low prediction
+would otherwise be the way around it; it stays paused until the yes. The
 machine tab's own jobs start on their brief while it manages tabs, since nobody is there to ask.
 The brief, who approved it and how many times the same command ran before are in its ledger row,
 which the machine tab and the janitor read (`ledger`).
@@ -172,6 +174,8 @@ class Jobs:
         # Jobs waiting for a yes, by tab and name.
         self._asks: dict[str, dict[str, dict[str, Any]]] = (
             load_json(session.paths.job_asks, "jobs waiting for approval") or {})
+        # Jobs answered yes whose launcher does not have them yet, by (tab, name).
+        self._starting: dict[tuple[str, str], dict[str, Any]] = {}
         # Jobs answered no, by tab and name.
         self._refusals: dict[str, dict[str, dict[str, Any]]] = (
             load_json(session.paths.job_refusals, "jobs refused") or {})
@@ -208,6 +212,20 @@ class Jobs:
     def _save_refusals(self) -> None:
         """Under `_lock`."""
         save_json(self.session.paths.job_refusals, self._refusals)
+
+    def _keep_refusal(self, tab_id: str, name: str, ask: dict[str, Any], by: str,
+                      reason: str) -> None:
+        """Under `_lock`."""
+        self._refusals.setdefault(tab_id, {})[name] = {
+            "by": by, "reason": reason, "cmd": ask["cmd"], "cwd": ask["cwd"],
+            "expect": ask["expect"], "defence": ask["defence"] is not None}
+        self._save_refusals()
+
+    def _not_starting(self, tab_id: str, name: str) -> None:
+        """Under `_lock`. Refuses a call on a job between its yes and its launcher having it."""
+        if (tab_id, name) in self._starting:
+            raise JobError(f"job {name!r} has its yes and is starting now: ask again in a few "
+                           "seconds")
 
     def _forget_refusal(self, tab_id: str, name: str) -> None:
         """Under `_lock`. What was refused is asked again, or is over."""
@@ -367,6 +385,7 @@ class Jobs:
         with self._lock:
             self._recent.pop((tab_id, name), None)
             self._jobs.setdefault(tab_id, {})[name] = job
+            self._starting.pop((tab_id, name), None)
             self._forget_refusal(tab_id, name)
             self._save()
         self.events.emit("job.started", tab=tab_id, instance=instance_id, name=name, cmd=cmd,
@@ -379,6 +398,8 @@ class Jobs:
                 basis: str, question: str, smallest: str, against: str,
                 cwd: str = "/work") -> dict[str, Any]:
         """A tab's `job_start`: started on its brief, or put to whoever approves a long one."""
+        with self._lock:
+            self._not_starting(tab_id, name)
         self._startable(tab_id, name, cmd, expect, basis)
         brief = dict(zip(BRIEF, (question, smallest, against)))
         empty = [f"`{part}`" for part, said in brief.items() if not said.strip()]
@@ -463,7 +484,10 @@ class Jobs:
     def approve(self, tab_id: str, name: str, by: str, reason: str,
                 ask_id: str | None = None) -> None:
         """A yes: the job starts in the sandbox its tab has open now, or its defence stands."""
-        ask = self._answered(tab_id, name, ask_id)
+        with self._lock:
+            ask = self._answered(tab_id, name, ask_id)
+            if ask["defence"] is None:
+                self._starting[tab_id, name] = ask
         approved = {"by": by, "reason": reason}
         if (defence := ask["defence"]) is not None:
             job = self._job(tab_id, name)
@@ -471,11 +495,18 @@ class Jobs:
                 job["approved"] = approved
             self.defend(tab_id, name, **defence)
         else:
-            sandbox = self.session.intent.sandbox_of(tab_id)
-            if sandbox is None:
-                raise JobError(f"{tab_id} has no sandbox open to run {name!r} in")
-            self.start(tab_id, sandbox, name, ask["cmd"], ask["expect"], ask["basis"],
-                       ask["cwd"], ask["brief"], approved)
+            try:
+                sandbox = self.session.intent.sandbox_of(tab_id)
+                if sandbox is None:
+                    raise JobError(f"{tab_id} has no sandbox open to run {name!r} in")
+                self.start(tab_id, sandbox, name, ask["cmd"], ask["expect"], ask["basis"],
+                           ask["cwd"], ask["brief"], approved)
+            except Exception as exc:
+                with self._lock:
+                    if self._starting.pop((tab_id, name), None) is not None:
+                        self._keep_refusal(tab_id, name, ask, "the daemon",
+                                           f"{by} said yes, and it could not start: {exc}")
+                raise
         self.events.emit("job.approved", tab=tab_id, name=name, **approved)
 
     def refuse(self, tab_id: str, name: str, by: str, reason: str,
@@ -483,10 +514,7 @@ class Jobs:
         """A no: nothing runs, and one paused past its prediction stays paused."""
         with self._lock:
             ask = self._answered(tab_id, name, ask_id)
-            self._refusals.setdefault(tab_id, {})[name] = {
-                "by": by, "reason": reason, "cmd": ask["cmd"], "cwd": ask["cwd"],
-                "expect": ask["expect"], "defence": ask["defence"] is not None}
-            self._save_refusals()
+            self._keep_refusal(tab_id, name, ask, by, reason)
         self.events.emit("job.refused", tab=tab_id, name=name, by=by, reason=reason)
 
     # --- a planned restart ---------------------------------------------------------------
@@ -522,6 +550,7 @@ class Jobs:
 
     def _job(self, tab_id: str, name: str) -> dict[str, Any]:
         with self._lock:
+            self._not_starting(tab_id, name)
             job = self._jobs.get(tab_id, {}).get(name)
             asked = name in self._asks.get(tab_id, {})
             no = self._refusals.get(tab_id, {}).get(name)
@@ -989,6 +1018,9 @@ class Jobs:
                     "expect": ask["expect"], "state": "awaiting approval"}
                    for name, ask in self._asks.get(tab_id, {}).items()
                    if ask["defence"] is None]
+            out += [{"name": name, "cmd": ask["cmd"], "cwd": ask["cwd"],
+                     "expect": ask["expect"], "state": "starting"}
+                    for (tab, name), ask in self._starting.items() if tab == tab_id]
             out += [{"name": name, "cmd": no["cmd"], "cwd": no["cwd"], "expect": no["expect"],
                      "state": "refused", **self._refused(tab_id, name)}
                     for name, no in self._refusals.get(tab_id, {}).items()

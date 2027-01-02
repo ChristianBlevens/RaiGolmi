@@ -277,8 +277,8 @@ def build_server(client: ApiClient):
 
     @tool(server, description="Your jobs: each one's command, how long since it started, its "
                              "prediction and defences, and whether it is running, OVERRUN, "
-                             "exited (with its code), gone, awaiting approval, or refused (by "
-                             "whom, and why).")
+                             "exited (with its code), gone, awaiting approval, starting (it "
+                             "has its yes), or refused (by whom, and why).")
     def jobs() -> list[dict[str, Any]]:
         return client.call("jobs")
 

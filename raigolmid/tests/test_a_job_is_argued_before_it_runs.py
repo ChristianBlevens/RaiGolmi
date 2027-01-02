@@ -8,6 +8,7 @@ import pytest
 from raigolmid import jobs
 from raigolmid.definitions import DefinitionError, load_body
 from raigolmid.jobs import JobError
+from raigolmid.launcher.client import LauncherError
 from raigolmid.permissions import Permissions
 from raigolmid.scopes import instance_of
 from raigolmid.session import SessionError
@@ -109,6 +110,38 @@ def test_a_refused_rerun_is_listed_beside_the_run_that_ended(h):
     m.tab(MACHINE)["approve_job"](BODY, "y50", False, "it ran already")
     listed = {j["state"]: j for j in m.tab(BODY)["jobs"]()}
     assert set(listed) == {"refused", "exited"} and "refused" not in listed["exited"]
+
+
+def test_a_job_with_its_yes_is_listed_until_its_launcher_has_it(h, monkeypatch):
+    m = Machine(h)
+    h.session.manage(BODY, True)
+    client = type(h.session.views.client(instance_of(h.session, BODY)))
+    launch, seen = client.start_job, []
+
+    def slow(self, cmd, **kw):
+        seen.append([j["state"] for j in m.tab(BODY)["jobs"]()])
+        for verb, words in (("job_wait", {"timeout": 0}), ("job_stop", {"reason": "no"})):
+            with pytest.raises(JobError, match="is starting now"):
+                m.tab(BODY)[verb](name="y50", **words)
+        with pytest.raises(JobError, match="is starting now"):
+            _start(m)
+        return launch(self, cmd, **kw)
+
+    def refused(self, cmd, **kw):
+        raise LauncherError("no such file")
+
+    monkeypatch.setattr(client, "start_job", refused)
+    _start(m)
+    with pytest.raises(LauncherError):
+        m.tab(MACHINE)["approve_job"](BODY, "y50", True, "it gates the merge")
+    [listed] = m.tab(BODY)["jobs"]()
+    assert listed["state"] == "refused" and "no such file" in listed["refused"]["reason"]
+
+    monkeypatch.setattr(client, "start_job", slow)
+    _start(m)
+    m.tab(MACHINE)["approve_job"](BODY, "y50", True, "it gates the merge")
+    assert seen == [["starting"]]
+    assert [j["state"] for j in m.tab(BODY)["jobs"]()] == ["running"]
 
 
 def _answer(h, m, permissions, answer: str) -> None:
